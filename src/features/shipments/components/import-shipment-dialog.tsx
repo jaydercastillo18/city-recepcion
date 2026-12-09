@@ -81,8 +81,8 @@ function ImportSession({ onClose }: { onClose: () => void }) {
       onPointerDownOutside={event => { if (locked.current) event.preventDefault(); }}
       className="fixed inset-x-2 sm:inset-x-4 top-[3dvh] z-50 mx-auto max-w-5xl max-h-[94dvh] flex flex-col card-base shadow-2xl">
       <div className="p-4 sm:p-5 border-b border-purple-900 flex items-start justify-between gap-4">
-        <div><Dialog.Title className="text-lg sm:text-xl font-bold flex items-center gap-2"><FileSpreadsheet className="w-6 h-6 text-fuchsia-300" />Subir Excel de envío</Dialog.Title>
-          <Dialog.Description className="text-sm text-slate-300 mt-1">Cada archivo crea un envío independiente. Revisa los productos antes de confirmar.</Dialog.Description></div>
+        <div><Dialog.Title className="text-lg sm:text-xl font-bold flex items-center gap-2"><FileSpreadsheet className="w-6 h-6 text-fuchsia-300" />Importar mercadería</Dialog.Title>
+          <Dialog.Description className="text-sm text-slate-300 mt-1">Revisa el destino, la fecha y las cajas enviadas antes de confirmar.</Dialog.Description></div>
         <Dialog.Close disabled={busy} aria-label="Cerrar importación" className="btn-ghost p-2"><X className="w-5 h-5" /></Dialog.Close>
       </div>
       <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
