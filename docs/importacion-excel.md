@@ -8,19 +8,19 @@ La migración nueva **no se ha ejecutado en el proyecto remoto**. El SQL exacto 
 
 Revisa ese archivo y ejecuta **su contenido completo** en el SQL Editor del proyecto existente. Incluye `BEGIN`/`COMMIT`, campos de auditoría, índices, la RPC, permisos y recarga del esquema de PostgREST. No vuelvas a ejecutar las migraciones antiguas, ni `seed.sql`, ni reimportes CHIMBOTE-20261006. No se necesita una clave service-role para importar desde la aplicación.
 
-La migración añade campos nulos a los envíos históricos; no cambia sus cantidades, estados, productos, incidencias ni eventos. Conserva Auth, roles y políticas RLS existentes. Si todavía no está aplicada, la confirmación informa que hay que habilitar la importación; la vista previa funciona sin ella.
+En un entorno de pruebas, aplica también `20261209000001_recepcion_v2.sql` para habilitar las cantidades decimales, PDF y la protección adicional contra duplicados. La migración inicial añade campos nulos a los envíos históricos; no cambia sus cantidades, estados, productos, incidencias ni eventos. Conserva Auth, roles y políticas RLS existentes. Si todavía no está aplicada, la confirmación informa que hay que habilitar la importación; la vista previa funciona sin ella.
 
-## Uso con un Excel real
+## Vista previa de Excel, CSV y PDF
 
 1. Inicia sesión con un perfil `admin` y abre `/admin/envios`.
-2. Pulsa **Nuevo envío** y selecciona el archivo `.xlsx`, `.xls` o `.csv` recibido de almacén central.
-3. Revisa la hoja elegida y la fecha, que puedes corregir. Por ahora el destino es **CHIMBOTE**, de solo lectura. El número del envío se genera automáticamente como `CHIMBOTE-YYYYMMDD` al cambiar la fecha y tampoco se edita; al confirmar se añade un sufijo si ya existe.
+2. Pulsa **Importar mercadería** y selecciona un `.xlsx`, `.xls`, `.csv` o `.pdf` de almacén central.
+3. Revisa la hoja elegida y la fecha, que puedes corregir. Excel y CSV usan **CHIMBOTE**. El PDF usa el destino indicado en el documento. El número del envío se genera automáticamente a partir del destino y la fecha al cambiar la fecha y tampoco se edita; al confirmar se añade un sufijo si ya existe.
 4. Comprueba filas detectadas, productos, total de **CAJAS ENVIADAS**, advertencias y tabla de productos. Las filas inválidas bloquean la confirmación; corrige el archivo y vuelve a seleccionarlo. Los códigos vacíos o `000000` muestran advertencias, pero son válidos.
 5. Pulsa **Confirmar importación**. Antes de ese paso no se escribe nada en Supabase. La recepción nueva empieza en cero y en estado «En recepción».
-6. Pulsa **Empezar recepción**. La dirección utiliza el UUID del nuevo envío: `/recepcion/[shipmentId]`.
+6. Pulsa **Empezar recepción**. La recepción rápida se abre en `/recepcion/[shipmentId]/rapida`.
 7. Para comprobar el aislamiento, abre por separado el envío anterior y el nuevo. Un mismo código puede estar en ambos; cantidades, observaciones y reportes pertenecen al UUID seleccionado.
 
-Una nueva subida del mismo archivo crea otro envío, con sufijo `-02`, `-03`, etc. Nunca sobrescribe uno anterior. Un reintento de la **misma confirmación**, después de una desconexión y con la misma vista previa abierta, reutiliza el resultado guardado y evita una creación accidental duplicada.
+La versión 2 rechaza otra importación del mismo contenido para el mismo destino y fecha. Si se pierde la respuesta, confirmar con la misma vista previa recupera el resultado guardado.
 
 ## Lectura y validación
 
@@ -33,15 +33,15 @@ Los encabezados se convierten a mayúsculas, se eliminan tildes y se normalizan 
 | Producto requerido | PRODUCTO, NOMBRE DEL PRODUCTO, DESCRIPCIÓN |
 | Cantidad requerida | CAJAS ENVIADAS, CJS ENVIADAS |
 
-CAJAS DISTRIBUIDAS, PENDIENTES, RECIBIDAS y NO LLEGÓ no determinan la cantidad esperada. Se omiten filas con 0 cajas y se bloquean cantidades negativas, fraccionarias, ausentes o inválidas. No se aceptan columnas requeridas ambiguas, ni productos sin nombre con cajas positivas. Las fórmulas usan el valor que Excel guardó: guarda/recalcula el libro primero y revisa la vista previa.
+CAJAS DISTRIBUIDAS, PENDIENTES, RECIBIDAS y NO LLEGÓ no determinan la cantidad esperada. Se omiten filas con 0 cajas y se bloquean cantidades negativas, ausentes o inválidas. Se admiten hasta dos decimales con punto o coma. No se aceptan columnas requeridas ambiguas, ni productos sin nombre con cajas positivas. Las fórmulas usan el valor que Excel guardó: guarda/recalcula el libro primero y revisa la vista previa.
 
 El código original conserva el texto visible, incluido un formato numérico como `000123`. Si Excel ya eliminó los ceros y no conserva un formato que los muestre, no pueden recuperarse; configura la columna como texto en origen. `code_normalized` elimina separadores y convierte a mayúsculas para buscar.
 
-La fecha se busca antes del encabezado, junto a una etiqueta FECHA. Admite «martes, 6 de octubre de 2026», `2026-10-06`, `06/10/2026` y fechas numéricas de Excel con calendario 1900 o 1904. Si falta o hay varias fechas, debes elegirla. El parser conserva la detección de DESTINO o SUCURSAL para uso futuro, pero el importador actual ignora ese texto y fija CHIMBOTE tanto en la UI como en la confirmación del servidor.
+La fecha se busca antes del encabezado, junto a una etiqueta FECHA. Admite «martes, 6 de octubre de 2026», `2026-10-06`, `06/10/2026` y fechas numéricas de Excel con calendario 1900 o 1904. Si falta o hay varias fechas, debes elegirla. Para PDF se requiere el destino antes de la tabla. Los PDF con fechas o destinos incompatibles se rechazan.
 
 Se agrupan únicamente filas con **proveedor + código original + nombre exactamente iguales dentro de la hoja seleccionada**. Códigos repetidos con otro producto/proveedor no se unen. Los productos distintos con `000000` permanecen separados; el escáner ofrece elegir entre coincidencias del envío activo. Los códigos vacíos se reciben buscando por producto.
 
-Límites: 5 MB por archivo, 20 hojas, 100 columnas, 10.000 filas de datos y 5.000 productos por envío. Se elige una sola hoja por importación y nunca se mezclan sus datos con otras hojas o envíos. PDF y archivos protegidos/no legibles se rechazan.
+Límites: 5 MB por archivo, 20 hojas, 100 columnas, 10.000 filas de datos y 5.000 productos por envío. Se elige una sola hoja por importación y nunca se mezclan sus datos con otras hojas o envíos. El PDF debe tener texto seleccionable, columnas alineadas, encabezado en cada página y hasta 60 páginas. Si contiene un total general, debe coincidir con el detalle. Los archivos protegidos o ilegibles se rechazan.
 
 ## Arquitectura y seguridad
 
@@ -53,7 +53,7 @@ Límites: 5 MB por archivo, 20 hojas, 100 columnas, 10.000 filas de datos y 5.00
 - UUID por intento, bloqueo transaccional y huella del payload permiten reintentos idempotentes. Una nueva sesión de subida recibe otro UUID.
 - La auditoría guarda nombre y SHA-256 del archivo, fecha/hora, usuario, filas detectadas y advertencias. No almacena el archivo completo.
 - Recepción, observaciones, búsqueda y reportes filtran por `shipment_id`. Se cargan páginas de 500 filas para evitar el truncamiento habitual de Supabase; un fallo posterior no devuelve un detalle incompleto.
-- El histórico se agrupa por mes y conserva cada tarjeta/enlace independiente; permite estado, fecha, destino y búsqueda por número/destino/fecha.
+- El histórico carga 20 envíos por página y muestra totales globales; permite estado, fecha, destino y búsqueda por número/destino/fecha.
 
 ## Archivos de esta fase
 

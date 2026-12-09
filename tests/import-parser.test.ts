@@ -54,8 +54,8 @@ test('código original conserva formato numérico, espacios y ceros iniciales', 
   assert.equal(preview.items[1].code_original, ' kd-5238 ');
 });
 
-test('cajas 0 se omiten; fracciones, negativos, nombres ausentes y fórmulas sin valor bloquean', () => {
-  const preview = parseShipmentFile(excel([['A', 'ZERO', '', 0, 0, 0], ['A', 'BAD', 'Fracción', 1, 1.5, 0], ['A', 'NEG', 'Negativo', 1, -1, 0], ['A', 'EMPTY', '', 1, 2, 0], ['A', 'OK', 'Válido', 1, 3, 0]]), 'errores.xlsx');
+test('cajas 0 se omiten; fracciones de más de dos decimales, negativos, nombres ausentes y fórmulas sin valor bloquean', () => {
+  const preview = parseShipmentFile(excel([['A', 'ZERO', '', 0, 0, 0], ['A', 'BAD', 'Fracción', 1, 1.555, 0], ['A', 'NEG', 'Negativo', 1, -1, 0], ['A', 'EMPTY', '', 1, 2, 0], ['A', 'OK', 'Válido', 1, 3, 0]]), 'errores.xlsx');
   assert.equal(preview.productCount, 1); assert.equal(preview.totalBoxes, 3);
   assert.equal(preview.rows.filter(r => r.validation === 'error').length, 3);
   assert.equal(preview.rows.filter(r => r.validation === 'omitted').length, 1);
@@ -212,4 +212,12 @@ test('una fila real sin nombre antes del footer sigue bloqueando la importación
   ]), 'error-real.xlsx');
   assert.ok(preview.errors.some(error => error.includes('Producto sin nombre')));
   assert.equal(preview.rows.filter(row => row.validation === 'error').length, 1);
+});
+
+test('Excel y CSV importan medias cajas, agrupan centésimas y conservan códigos compuestos', () => {
+  const preview = parseShipmentFile(excel([['A', '000-12/A', 'Sintético', 1, 0.1, 0], ['A', '000-12/A', 'Sintético', 1, 0.2, 0], ['B', '001', 'Otro', 1, 0.5, 0]]), 'decimales.xlsx');
+  assert.deepEqual(preview.items.map(item => [item.code_original, item.expected_boxes]), [['000-12/A', 0.3], ['001', 0.5]]);
+  assert.equal(preview.totalBoxes, 0.8);
+  const csv = Buffer.from('código;producto;cajas enviadas\r\n000-12/A;Sintético;0,5');
+  assert.equal(parseShipmentFile(csv, 'decimales.csv').items[0].expected_boxes, 0.5);
 });
