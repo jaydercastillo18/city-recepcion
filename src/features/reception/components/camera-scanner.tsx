@@ -1,150 +1,266 @@
 'use client';
 
-import { useState } from 'react';
-import { Camera, Flashlight, Pause, Play } from 'lucide-react';
+import { useState, type RefObject } from 'react';
+import { Camera, Check, ChevronDown, Flashlight, Keyboard, Pause, Play, ScanLine, ScanText, X } from 'lucide-react';
 import { useScannerSession, type ScannerOptions } from '../hooks/use-scanner-session';
 import { boxDifference, parseBoxQuantity } from '@/lib/reception';
+import { cn } from '@/lib/utils';
+import './industrial-reception.css';
 
-type Props = Omit<ScannerOptions, 'enabled'> & { isAdmin?: boolean; quick?: boolean };
+type Props = Omit<ScannerOptions, 'enabled'> & { isAdmin?: boolean };
+type Scanner = ReturnType<typeof useScannerSession>[1];
 
-export default function CameraScanner(props: Props) {
-  const [open, setOpen] = useState(Boolean(props.quick));
-  if (open) return <ScannerSession {...props} />;
-  return <button type="button" onClick={() => setOpen(true)} className="btn-ghost min-h-12">
+export default function CameraScanner({ isAdmin, ...options }: Props) {
+  const [open, setOpen] = useState(false);
+  return open ? <InlineScanner options={options} isAdmin={isAdmin} /> : <button type="button" onClick={() => setOpen(true)} className="btn-ghost min-h-12">
     <Camera className="size-5" aria-hidden="true" /> Abrir escáner
   </button>;
 }
 
-function ScannerSession({ quick, isAdmin, ...props }: Props) {
-  const [cameraEnabled, setCameraEnabled] = useState(!quick);
-  const [code, setCode] = useState('');
-  const [keyboardAutomatic, setKeyboardAutomatic] = useState(false);
-  const [quantity, setQuantity] = useState('');
-  const [reason, setReason] = useState('');
-  const [videoRef, scanner] = useScannerSession({ ...props, enabled: cameraEnabled });
-  const item = scanner.selected;
-  const last = scanner.history[0];
-  const disabled = scanner.pending || scanner.unconfirmed;
-  const remaining = item ? boxDifference(item.expected_boxes, item.received_boxes) : 0;
-  const manualQuantity = parseBoxQuantity(quantity);
+function InlineScanner({ options, isAdmin }: { options: Omit<ScannerOptions, 'enabled'>; isAdmin?: boolean }) {
+  const [videoRef, scanner] = useScannerSession({ ...options, enabled: true });
+  return <div className="industrial-inline">
+    <ScannerView videoRef={videoRef} scanner={scanner} isAdmin={isAdmin} />
+    <details className="industrial-session-log">
+      <summary>Movimientos de esta sesión</summary>
+      <ScannerHistory scanner={scanner} />
+    </details>
+  </div>;
+}
 
-  function move(amount: number) {
-    if (!item) return;
-    const excess = amount > remaining;
-    if (excess && !window.confirm(`Quedan ${Math.max(0, remaining)} cajas pendientes. ¿Confirmas registrar ${amount} cajas?`)) return;
-    void scanner.record(item, { action: 'receive', quantity: amount, allowExcess: excess });
+export function ScannerView({ videoRef, scanner, isAdmin }: {
+  videoRef: RefObject<HTMLVideoElement | null>; scanner: Scanner; isAdmin?: boolean;
+}) {
+  const [manualOpen, setManualOpen] = useState(false);
+  const [keyboardAutomatic, setKeyboardAutomatic] = useState(false);
+  const [code, setCode] = useState('');
+  const [zoomOpen, setZoomOpen] = useState(false);
+  const [zoomDraft, setZoomDraft] = useState<number | null>(null);
+  const review = scanner.selected;
+  const last = scanner.history[0];
+  const feedback = scanner.feedback;
+  const disabled = scanner.pending || scanner.unconfirmed;
+  const live = scanner.camera.status === 'active';
+  const paused = manualOpen || scanner.paused || scanner.suspended;
+  const labels = scanner.unconfirmed ? 'Guardado pendiente'
+    : scanner.saving ? 'Guardando recepción…'
+    : scanner.ocrPending ? 'Leyendo texto…'
+    : scanner.camera.status === 'error' ? 'Cámara no disponible'
+    : scanner.camera.status === 'hidden' ? 'Cámara en pausa'
+    : !live ? 'Preparando cámara…'
+    : review ? 'Producto detectado' : paused ? 'Escáner pausado' : 'Escáner activo';
+  const showLast = last && !review && !feedback && !scanner.pending && !scanner.unconfirmed;
+  const expanded = !review && !feedback && !manualOpen && !showLast && !scanner.unconfirmed;
+
+  function openManual(open: boolean) {
+    scanner.blockCameraInput(open);
+    setManualOpen(open);
   }
 
-  return (
-    <section className="card-base p-3 sm:p-4 space-y-3 w-full min-w-0" aria-label="Escáner de recepción">
-      <form className="flex gap-2" onSubmit={event => {
-        event.preventDefault();
-        if (!disabled && code.trim()) { scanner.manual(code, keyboardAutomatic); setCode(''); }
-      }}>
-        <input value={code} onChange={event => setCode(event.target.value)} aria-label="Código de producto"
-          placeholder="Código o pistola lectora" className="input-search min-w-0 flex-1" autoComplete="off"
-          autoCapitalize="off" spellCheck={false} maxLength={120}
-          onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }} />
-        <button className="btn-primary min-h-12 px-3" disabled={disabled || !code.trim()}>{keyboardAutomatic ? 'Leer' : 'Buscar'}</button>
-      </form>
-      <label className="flex items-center gap-2 min-h-10 text-sm text-slate-300">
-        <input type="checkbox" className="size-5" checked={keyboardAutomatic} disabled={disabled}
-          onChange={event => setKeyboardAutomatic(event.target.checked)} /> Registrar +1 con pistola (Enter)
-      </label>
+  return <section className="industrial-scanner" data-expanded={expanded} aria-label="Escáner de recepción">
+    <div className="scan-lens" data-camera={scanner.camera.status}>
+      <video ref={videoRef} autoPlay muted playsInline aria-label="Vista de cámara" />
+      <div className={cn('scan-state', live && !paused && !disabled && 'is-live')} role="status">
+        <span />{labels}
+      </div>
 
-      {last && <div className="rounded-lg border border-emerald-800 bg-emerald-950/50 p-3" role="status">
-        <p className="text-sm font-semibold text-emerald-200">Último movimiento · {last.delta > 0 ? '+' : ''}{last.delta} caja(s)</p>
-        <p className="break-words text-white">{last.item.product_name}</p>
-        <p className="text-sm text-slate-300">{last.item.received_boxes} de {last.item.expected_boxes} cajas</p>
+      {live && <div className={cn('scan-target', paused && 'is-paused')} aria-hidden="true"><i /><i /><i /><i /><b /></div>}
+      {live && !paused && !disabled && <p className="scan-hint">Alinea el código con la línea</p>}
+      {scanner.camera.message && <div className="scan-camera-notice">
+        <Camera size={26} aria-hidden="true" />
+        <p role="alert">{scanner.camera.message}</p>
+        <button type="button" className="industrial-button" onClick={scanner.retry}>Volver a abrir cámara</button>
       </div>}
 
-      {scanner.feedback && <p role={scanner.feedback.error ? 'alert' : 'status'}
-        className={scanner.feedback.error ? 'text-amber-200 break-words' : 'text-slate-200'}>{scanner.feedback.message}</p>}
-      {scanner.unconfirmed && <button className="btn-primary min-h-12" disabled={scanner.pending} onClick={scanner.resolve}>
-        Resolver el mismo movimiento
-      </button>}
-      {scanner.feedback?.candidates && <ul className="space-y-2 max-h-64 overflow-auto">
-        {scanner.feedback.candidates.map(candidate => <li key={candidate.id}>
-          <button className="btn-ghost w-full min-h-12 text-left justify-start" disabled={disabled} onClick={() => scanner.select(candidate)}>
-            {candidate.product_name} · {candidate.supplier || 'Sin proveedor'} · {candidate.code_original}
+      {live && scanner.camera.zoom && <div className="scan-zoom">
+        {zoomOpen && <input type="range" aria-label="Nivel de zoom" min={scanner.camera.zoom.min} max={scanner.camera.zoom.max}
+          step={scanner.camera.zoom.step || 0.1} value={zoomDraft ?? scanner.zoom ?? scanner.camera.zoom.min}
+          onChange={event => setZoomDraft(Number(event.target.value))}
+          onPointerUp={event => { void scanner.changeZoom(Number(event.currentTarget.value)); setZoomDraft(null); }}
+          onBlur={event => { if (zoomDraft !== null) void scanner.changeZoom(Number(event.currentTarget.value)); setZoomDraft(null); }}
+          onKeyUp={event => { if (zoomDraft !== null) void scanner.changeZoom(Number(event.currentTarget.value)); setZoomDraft(null); }} />}
+        <button type="button" aria-label="Ajustar zoom" aria-expanded={zoomOpen}
+          onClick={() => setZoomOpen(open => !open)}>{(scanner.zoom ?? 1).toLocaleString('es-PE', { maximumFractionDigits: 1 })}×</button>
+      </div>}
+    </div>
+
+    <div className="scan-tools" role="group" aria-label="Controles del escáner">
+      <button type="button" aria-pressed={scanner.torch} disabled={!live || !scanner.camera.torch} onClick={() => void scanner.toggleTorch()}>
+        <Flashlight size={20} aria-hidden="true" /> Linterna
+      </button>
+      <button type="button" disabled={!live || disabled || manualOpen}
+        onClick={scanner.paused ? scanner.clearReview : scanner.pause}>
+        {scanner.paused ? <Play size={20} aria-hidden="true" /> : <Pause size={20} aria-hidden="true" />}
+        {scanner.paused ? 'Reanudar' : 'Pausar'}
+      </button>
+      <button type="button" disabled={!live || disabled} onClick={() => { openManual(false); void scanner.readText(); }}>
+        <ScanText size={20} aria-hidden="true" /> OCR
+      </button>
+      <button type="button" aria-expanded={manualOpen} onClick={() => openManual(!manualOpen)}>
+        <Keyboard size={20} aria-hidden="true" /> Manual
+      </button>
+    </div>
+    {scanner.optionError && <p className="scan-notice" role="alert">{scanner.optionError}</p>}
+
+    {manualOpen && <div className="scan-review">
+      <form className="scan-form" onSubmit={event => {
+        event.preventDefault();
+        if (disabled || !code.trim()) return;
+        scanner.manual(code, keyboardAutomatic);
+        setCode('');
+        if (!keyboardAutomatic) openManual(false);
+      }}>
+        <input className="industrial-input" autoFocus value={code} onChange={event => setCode(event.target.value)}
+          aria-label="Código de producto" placeholder="Código o pistola lectora" autoComplete="off"
+          autoCapitalize="off" spellCheck={false} maxLength={120}
+          onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }} />
+        <button className="industrial-button" disabled={disabled || !code.trim()}>{keyboardAutomatic ? 'Leer' : 'Buscar'}</button>
+      </form>
+      <details className="scan-preferences">
+        <summary>Opciones de lectura <ChevronDown size={16} aria-hidden="true" /></summary>
+        <label><input type="checkbox" checked={keyboardAutomatic} disabled={disabled} onChange={event => setKeyboardAutomatic(event.target.checked)} /> Registrar +1 con pistola (Enter)</label>
+        <label><input type="checkbox" checked={scanner.automatic} disabled={disabled} onChange={event => scanner.setAutomatic(event.target.checked)} /> Registrar +1 con la cámara</label>
+      </details>
+    </div>}
+
+    {feedback && !review && <div className="scan-review scan-warning" role={feedback.candidates ? undefined : 'alert'}>
+      <div className="scan-row">
+        <div className="min-w-0">
+          <h2>{feedback.kind === 'unknown' ? 'Código desconocido' : feedback.kind === 'ambiguous' ? 'Selecciona un producto' : 'Revisa la lectura'}</h2>
+          <p>{feedback.message}</p>
+        </div>
+        <button type="button" className="industrial-icon" aria-label="Descartar aviso" disabled={disabled} onClick={scanner.clearReview}><X size={19} /></button>
+      </div>
+      {feedback.candidates && <ul className="scan-candidates">
+        {feedback.candidates.map(candidate => <li key={candidate.id}>
+          <button type="button" disabled={disabled} onClick={() => scanner.select(candidate)}>
+            <span>{candidate.product_name}</span><small>{candidate.code_original} · {candidate.supplier || 'Sin proveedor'}</small>
           </button>
         </li>)}
       </ul>}
+    </div>}
 
-      {item && <div className="space-y-3 rounded-lg border border-purple-800 p-3">
-        <div>
-          <p className="text-sm text-fuchsia-200 break-all">{item.code_original}</p>
-          <h2 className="font-bold text-white break-words">{item.product_name}</h2>
-          <p className="text-sm text-slate-300">{item.received_boxes} de {item.expected_boxes} cajas · {Math.max(0, remaining)} pendientes</p>
-        </div>
-        <div className="grid grid-cols-3 gap-2">
-          {[0.5, 1, 2].map(amount => <button className="btn-success min-h-12 px-2" key={amount}
-            disabled={disabled} onClick={() => move(amount)}>+{amount}</button>)}
-        </div>
-        <button className="btn-ghost min-h-12 w-full" disabled={disabled || remaining <= 0}
-          onClick={() => void scanner.record(item, { action: 'receive_all', quantity: 0, notes: 'Recibir todo' })}>Recibir todo</button>
-        {isAdmin && <details className="rounded border border-slate-700 p-2">
-          <summary className="cursor-pointer py-2 text-sm">Corregir cantidad recibida</summary>
-          <form key={item.id} className="space-y-2" onSubmit={event => {
-            event.preventDefault();
-            if (manualQuantity === null || !reason.trim()) return;
-            if (manualQuantity > item.expected_boxes && !window.confirm('¿Confirmas registrar la cantidad con excedente?')) return;
-            void scanner.record(item, { action: 'correction', quantity: manualQuantity, expectedReceived: item.received_boxes, notes: reason.trim() });
-            setQuantity(''); setReason('');
-          }}>
-            <input className="input-search" aria-label="Cantidad recibida" placeholder="Cantidad recibida" value={quantity}
-              onChange={event => setQuantity(event.target.value)} inputMode="decimal" />
-            <input className="input-search" aria-label="Motivo de corrección" placeholder="Motivo" value={reason}
-              onChange={event => setReason(event.target.value)} maxLength={2000} />
-            <button className="btn-ghost min-h-12" disabled={disabled || manualQuantity === null || !reason.trim()}>Guardar corrección</button>
-          </form>
-        </details>}
-      </div>}
-
-      {last?.canUndo && !item && <button className="btn-ghost min-h-12" disabled={disabled}
-        onClick={() => {
-          if (window.confirm('¿Deshacer el último movimiento? Se guardará en el historial.')) {
-            scanner.pause();
-            void scanner.record(last.item, { action: 'undo', quantity: 0,
-              expectedReceived: last.item.received_boxes, reversesEventId: last.id });
-          }
-        }}>Deshacer último movimiento</button>}
-
-      {cameraEnabled ? <div className="space-y-2">
-        <video ref={videoRef} autoPlay muted playsInline className="w-full aspect-video max-h-72 bg-black rounded-lg object-contain" />
-        {scanner.camera.error && <p role="alert" className="text-sm text-amber-200">{scanner.camera.error}</p>}
-        {scanner.camera.ready && <>
-          <div className="flex flex-wrap gap-2">
-            <button className="btn-ghost min-h-12" disabled={disabled} onClick={scanner.paused ? scanner.resume : scanner.pause}>
-              {scanner.paused ? <Play className="size-4" /> : <Pause className="size-4" />}
-              {scanner.paused ? 'Reanudar' : 'Pausar'}
-            </button>
-            {scanner.torch || scanner.camera.torch ? <button className="btn-ghost min-h-12" aria-pressed={scanner.torch}
-              onClick={() => void scanner.toggleTorch()}><Flashlight className="size-4" /> Linterna</button> : null}
-            <button className="btn-ghost min-h-12" disabled={disabled} onClick={() => void scanner.readText()}>Leer OCR</button>
+    {review && <ProductReview key={review.id} item={review} scanner={scanner} isAdmin={isAdmin} />}
+    {showLast && (
+      <div className="scan-success" role="status">
+        <div className="scan-row">
+          <Check size={22} aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="scan-success-label">Recepción confirmada · {last.delta > 0 ? '+' : ''}{last.delta} {Math.abs(last.delta) === 1 ? 'caja' : 'cajas'}</p>
+            <h2>{last.item.product_name}</h2>
+            <p className="scan-product-code">{last.item.code_original} · {last.item.received_boxes} de {last.item.expected_boxes} cajas</p>
           </div>
-          <label className="flex items-center gap-2 min-h-11 text-sm">
-            <input type="checkbox" className="size-5" checked={scanner.automatic} disabled={disabled}
-              onChange={event => scanner.setAutomatic(event.target.checked)} /> Registrar +1 al leer un código
-          </label>
-          <button type="button" className="btn-primary min-h-12 w-full" disabled={disabled} onClick={scanner.nextLabel}>
-            Ya cambié de caja · mismo código
-          </button>
-          <p className="text-xs text-slate-300">Retira la caja anterior antes de usar este botón. Los códigos distintos se leen al instante.</p>
-        </>}
-      </div> : <button className="btn-primary min-h-12 w-full" onClick={() => setCameraEnabled(true)}>
-        <Camera className="size-5" aria-hidden="true" /> Activar cámara
-      </button>}
+          <button type="button" className="industrial-icon" aria-label="Ver controles del último producto" onClick={() => scanner.select(last.item)}><ChevronDown size={20} /></button>
+        </div>
+        {live && scanner.canRearm && !manualOpen && <button type="button" className="industrial-button industrial-secondary scan-rearm"
+          onClick={scanner.nextLabel}><ScanLine size={19} aria-hidden="true" /> Ya cambié de caja</button>}
+      </div>
+    )}
+  </section>;
+}
 
-      {scanner.pending && <p role="status" className="text-fuchsia-200">Esperando confirmación…</p>}
-      {scanner.history.length > 0 && <details className="border-t border-slate-700 pt-2">
-        <summary className="cursor-pointer py-2 text-sm font-medium">Movimientos de esta sesión</summary>
-        <ul className="divide-y divide-slate-800 max-h-64 overflow-auto">
-          {scanner.history.map(entry => <li key={entry.id} className="py-2 text-sm break-words">
-            <time className="text-slate-300">{entry.time}</time> · {entry.item.code_original} · {entry.item.product_name} · {entry.delta > 0 ? '+' : ''}{entry.delta}
-          </li>)}
-        </ul>
-      </details>}
-    </section>
-  );
+function ProductReview({ item, scanner, isAdmin }: {
+  item: NonNullable<Scanner['selected']>; scanner: Scanner; isAdmin?: boolean;
+}) {
+  const [correction, setCorrection] = useState(false);
+  const [quantity, setQuantity] = useState(String(item.received_boxes));
+  const [reason, setReason] = useState('');
+  const [excess, setExcess] = useState<number | null>(null);
+  const disabled = scanner.pending || scanner.unconfirmed;
+  const remaining = Math.max(0, boxDifference(item.expected_boxes, item.received_boxes));
+  const parsed = parseBoxQuantity(quantity);
+  const feedback = scanner.feedback;
+
+  function move(amount: number) {
+    if (amount > remaining) { setExcess(amount); return; }
+    void scanner.record(item, { action: 'receive', quantity: amount });
+  }
+
+  function saveCorrection() {
+    if (parsed === null || !reason.trim()) return;
+    void scanner.record(item, { action: 'correction', quantity: parsed, expectedReceived: item.received_boxes, notes: reason.trim() });
+  }
+
+  const correctionExcess = parsed !== null && parsed > item.expected_boxes;
+  const [confirmCorrection, setConfirmCorrection] = useState(false);
+
+  return <div className="scan-review" aria-label="Producto detectado">
+    <div className="scan-row">
+      <div className="min-w-0">
+        <p className="scan-product-code">{item.code_original || 'Sin código'}</p>
+        <h2>{item.product_name}</h2>
+      </div>
+      <button type="button" className="industrial-icon" aria-label="Cerrar producto" disabled={disabled} onClick={scanner.clearReview}><X size={19} /></button>
+    </div>
+    <dl className="scan-counts">
+      <div><dt>Esperadas</dt><dd>{item.expected_boxes}</dd></div>
+      <div><dt>Recibidas</dt><dd>{item.received_boxes}</dd></div>
+      <div><dt>Pendientes</dt><dd>{remaining}</dd></div>
+    </dl>
+    {feedback && <div className="scan-notice" role={feedback.kind === 'fraction' ? 'status' : 'alert'}>
+      {feedback.kind === 'connection' && <strong>Error de conexión</strong>}
+      <p>{feedback.message}</p>
+    </div>}
+    {scanner.unconfirmed && !feedback && <p className="scan-notice" role="status">Hay un movimiento pendiente de confirmación.</p>}
+    {scanner.unconfirmed ? <button type="button" className="industrial-button" disabled={scanner.saving} onClick={scanner.resolve}>
+      Resolver el mismo movimiento
+    </button> : null}
+    {!scanner.unconfirmed && (excess !== null ? <div className="scan-notice" role="group" aria-label="Confirmar excedente">
+      <strong>Confirmar excedente</strong>
+      <p>Registrar +{excess} cajas con {remaining} pendientes.</p>
+      <div className="scan-actions">
+        <button type="button" className="industrial-button industrial-secondary" onClick={() => setExcess(null)}>Cancelar</button>
+        <button type="button" className="industrial-button industrial-warning" disabled={disabled} onClick={() => {
+          void scanner.record(item, { action: 'receive', quantity: excess, allowExcess: true });
+          setExcess(null);
+        }}>Confirmar +{excess}</button>
+      </div>
+    </div> : <>
+      <div className="scan-amounts" role="group" aria-label="Cantidad a recibir">
+        {[0.5, 1, 2].map(amount => <button type="button" key={amount} className="industrial-button" disabled={disabled}
+          onClick={() => move(amount)}>+{amount}</button>)}
+      </div>
+      <div className="scan-actions">
+        <button type="button" className="industrial-button industrial-secondary" disabled={disabled || remaining <= 0}
+          onClick={() => void scanner.record(item, { action: 'receive_all', quantity: 0, notes: 'Recibir todo' })}>Recibir todo</button>
+        {isAdmin && <button type="button" className="industrial-button industrial-secondary" aria-expanded={correction}
+          disabled={disabled} onClick={() => { setCorrection(!correction); setConfirmCorrection(false); }}>Corregir</button>}
+      </div>
+    </>)}
+    {correction && !scanner.unconfirmed && <form className="scan-correction" onSubmit={event => {
+      event.preventDefault();
+      if (correctionExcess && !confirmCorrection) { setConfirmCorrection(true); return; }
+      saveCorrection();
+    }}>
+      <label>Cantidad recibida<input className="industrial-input" value={quantity} inputMode="decimal"
+        onChange={event => { setQuantity(event.target.value); setConfirmCorrection(false); }} /></label>
+      <label>Motivo<input className="industrial-input" value={reason} maxLength={2000} onChange={event => setReason(event.target.value)} /></label>
+      {confirmCorrection && <p className="scan-notice" role="status">La corrección supera lo esperado. Confirma el excedente.</p>}
+      <button className="industrial-button" disabled={disabled || parsed === null || !reason.trim()}>{confirmCorrection ? 'Confirmar corrección' : 'Guardar corrección'}</button>
+    </form>}
+  </div>;
+}
+
+export function ScannerHistory({ scanner }: { scanner: Scanner }) {
+  const last = scanner.history[0];
+  const [confirmUndo, setConfirmUndo] = useState(false);
+  return <div className="scan-history">
+    {last?.canUndo && (confirmUndo ? <div className="scan-notice">
+      <p>Deshacer el último movimiento dejará una corrección en el historial.</p>
+      <div className="scan-actions">
+        <button className="industrial-button industrial-secondary" onClick={() => setConfirmUndo(false)}>Cancelar</button>
+        <button className="industrial-button industrial-warning" disabled={scanner.pending || scanner.unconfirmed}
+          onClick={() => {
+            scanner.pause();
+            void scanner.record(last.item, { action: 'undo', quantity: 0, expectedReceived: last.item.received_boxes, reversesEventId: last.id });
+            setConfirmUndo(false);
+          }}>Confirmar deshacer</button>
+      </div>
+    </div> : <button className="industrial-button industrial-secondary" disabled={scanner.pending || scanner.unconfirmed}
+      onClick={() => setConfirmUndo(true)}>Deshacer último movimiento</button>)}
+    {scanner.history.length ? <ul>{scanner.history.map(entry => <li key={entry.id}>
+      <span>{entry.item.product_name}<small>{entry.time} · {entry.item.code_original}</small></span>
+      <strong>{entry.delta > 0 ? '+' : ''}{entry.delta}</strong>
+    </li>)}</ul> : <p>Todavía no hay movimientos en esta sesión.</p>}
+  </div>;
 }

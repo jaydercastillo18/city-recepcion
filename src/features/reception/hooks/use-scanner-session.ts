@@ -1,14 +1,18 @@
 'use client';
 
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import type { IScannerControls } from '@zxing/browser';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useScannerCamera } from './use-scanner-camera';
 import type { ReceptionCommand, ShipmentItem } from '@/types';
 import { boxDifference, createReceptionIndex } from '@/lib/reception';
 import { normalizeCode } from '@/lib/search/normalize';
 import { ScannerGate } from '../scanner-gate';
 import { useReceptionWrite } from './use-reception-write';
 
-type Feedback = { message: string; error?: boolean; candidates?: readonly ShipmentItem[] };
+type Feedback = {
+  kind: 'unknown' | 'ambiguous' | 'fraction' | 'complete' | 'error' | 'connection';
+  message: string;
+  candidates?: readonly ShipmentItem[];
+};
 type ItemUpdate = Partial<ShipmentItem> & { id: string };
 type HistoryEntry = { id: string; item: ShipmentItem; delta: number; time: string; canUndo: boolean };
 
@@ -18,27 +22,28 @@ export interface ScannerOptions {
   onUpdate: (item: ItemUpdate) => void;
   onSelect?: (id: string) => void;
   enabled: boolean;
+  suspended?: boolean;
+  userId?: string;
 }
 
-export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabled }: ScannerOptions) {
+export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabled, suspended = false, userId }: ScannerOptions) {
   const index = useMemo(() => createReceptionIndex(items), [items]);
   const byId = useMemo(() => new Map(items.map(item => [item.id, item])), [items]);
   const gate = useRef(new ScannerGate());
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const controls = useRef<IScannerControls | null>(null);
   const audio = useRef<AudioContext | null>(null);
   const inFlightItem = useRef<ShipmentItem | null>(null);
   const ocrBusy = useRef(false);
-  const write = useReceptionWrite();
+  const manualOpen = useRef(false);
+  const write = useReceptionWrite(userId ? `city-reception:${userId}:${shipmentId}` : undefined);
   const [ocrPending, setOcrPending] = useState(false);
-  const [camera, setCamera] = useState({ ready: false, error: '', torch: false });
-  const [torch, setTorch] = useState(false);
   const [paused, setPaused] = useState(false);
   const [automatic, setAutomatic] = useState(true);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const selected = byId.get(selectedId);
+  const [cameraLabel, setCameraLabel] = useState('');
+  const [writtenLabel, setWrittenLabel] = useState('');
+  const selected = byId.get(selectedId || write.unconfirmedItemId || '');
 
   function unlockAudio() {
     try {
@@ -92,6 +97,12 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
 
   async function record(item: ShipmentItem, change?: Pick<ReceptionCommand, 'action' | 'quantity' | 'allowExcess' | 'expectedReceived' | 'notes' | 'reversesEventId'>, fromCamera = false) {
     if (ocrBusy.current) return;
+    if (change && typeof navigator !== 'undefined' && !navigator.onLine) {
+      pause();
+      setSelectedId(item.id);
+      setFeedback({ kind: 'connection', message: 'Sin conexión. Recupera la red antes de guardar.' });
+      return;
+    }
     const operation = change
       ? write.submit({ ...change, itemId: item.id, shipmentId })
       : write.resolve();
@@ -105,7 +116,7 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
     if (!result.success || !result.event_id || result.new_quantity === undefined) {
       pause();
       setSelectedId(item.id);
-      setFeedback({ message: result.error ?? 'No se pudo confirmar la recepción.', error: true });
+      setFeedback({ kind: result.uncertain ? 'connection' : 'error', message: result.error ?? 'No se pudo confirmar la recepción.' });
       return;
     }
 
@@ -118,6 +129,7 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
       canUndo: result.action === 'receive' && delta > 0,
       time: new Date().toLocaleTimeString('es-PE'),
     }, ...previous].slice(0, 50));
+    setWrittenLabel((result.delta ?? 0) > 0 ? item.id : '');
     setSelectedId('');
     setFeedback(null);
     if (!fromCamera) resume();
@@ -125,16 +137,24 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
 
   function accept(code: string, fromCamera: boolean, keyboardAutomatic = false) {
     const normalized = normalizeCode(code);
-    if (!normalized || ocrBusy.current || write.locked()) return;
+    if (!normalized || ocrBusy.current || write.locked() || (fromCamera && (suspended || manualOpen.current))) return;
     const matches = index.matchNormalized(normalized);
     const item = matches.length === 1 ? matches[0] : null;
-    if (fromCamera && !gate.current.accept(item?.id ?? normalized, false)) return;
+    if (fromCamera) {
+      const label = item?.id ?? normalized;
+      if (!gate.current.accept(label, false)) return;
+      setCameraLabel(label);
+      setWrittenLabel('');
+    } else {
+      setCameraLabel('');
+      setWrittenLabel('');
+    }
     if (!item) {
       pause();
       setSelectedId('');
       setFeedback(matches.length
-        ? { message: 'Código compartido. Elige el producto.', candidates: matches }
-        : { message: `Código sin coincidencia: ${code}`, error: true });
+        ? { kind: 'ambiguous', message: 'Este código identifica varios productos. Elige el correcto.', candidates: matches }
+        : { kind: 'unknown', message: code });
       return;
     }
     const autoRegister = (fromCamera && automatic) || keyboardAutomatic;
@@ -142,68 +162,16 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
       void record(item, { action: 'receive', quantity: 1, notes: fromCamera ? 'Escaneo de caja' : 'Lectura por teclado' }, fromCamera);
     } else {
       select(item);
-      if (autoRegister) setFeedback({ message: 'Queda menos de una caja pendiente. Selecciona la cantidad.' });
+      if (autoRegister) {
+        const remaining = boxDifference(item.expected_boxes, item.received_boxes);
+        setFeedback(remaining > 0
+          ? { kind: 'fraction', message: `Quedan ${remaining} cajas. Confirma la cantidad.` }
+          : { kind: 'complete', message: 'Este producto ya está completo. Verifica la caja.' });
+      }
     }
   }
 
-  const onCameraCode = useEffectEvent((code: string) => accept(code, true));
-
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    let session: IScannerControls | undefined;
-    const video = videoRef.current;
-    if (!video) return;
-
-    async function start(element: HTMLVideoElement) {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setCamera({ ready: false, torch: false, error: 'La cámara requiere HTTPS. También puedes ingresar el código.' });
-        return;
-      }
-      try {
-        const { BrowserMultiFormatReader } = await import('@zxing/browser');
-        if (cancelled) return;
-        const reader = new BrowserMultiFormatReader(undefined, { delayBetweenScanAttempts: 180, delayBetweenScanSuccess: 250 });
-        session = await reader.decodeFromConstraints({
-          audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 960 }, height: { ideal: 540 } },
-        }, element, result => {
-          if (!cancelled && !document.hidden && result) onCameraCode(result.getText());
-        });
-        if (cancelled) {
-          session.stop();
-          return;
-        }
-        controls.current = session;
-        setCamera({ ready: true, torch: Boolean(session.switchTorch), error: '' });
-      } catch (error) {
-        if (cancelled) return;
-        setCamera({ ready: false, torch: false, error: error instanceof DOMException && error.name === 'NotAllowedError'
-          ? 'Permiso de cámara denegado. Ingresa el código o usa una pistola lectora.'
-          : 'No se pudo abrir la cámara. Ingresa el código o usa una pistola lectora.' });
-      }
-    }
-
-    function onVisibility() {
-      if (document.hidden) pause();
-    }
-    document.addEventListener('visibilitychange', onVisibility);
-    void start(video);
-    return () => {
-      cancelled = true;
-      controls.current = null;
-      session?.stop();
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [enabled]);
-
-  async function toggleTorch() {
-    try {
-      await controls.current?.switchTorch?.(!torch);
-      setTorch(!torch);
-    } catch {
-      setFeedback({ message: 'No se pudo cambiar la linterna.', error: true });
-    }
-  }
+  const [videoRef, cameraControls] = useScannerCamera(enabled, code => accept(code, true));
 
   async function readText() {
     const video = videoRef.current;
@@ -225,10 +193,10 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
       const candidates = [...new Set(tokens.flatMap(token => index.match(token)))];
       if (candidates.length === 1) select(candidates[0]);
       else setFeedback(candidates.length
-        ? { message: 'OCR encontró varios productos. Elige el correcto.', candidates }
-        : { message: 'OCR no encontró un código. Ingresa el código manualmente.', error: true });
+        ? { kind: 'ambiguous', message: 'OCR encontró varios productos. Elige el correcto.', candidates }
+        : { kind: 'error', message: 'OCR no encontró un código. Puedes ingresarlo manualmente.' });
     } catch {
-      setFeedback({ message: 'No se pudo leer la imagen con OCR.', error: true });
+      setFeedback({ kind: 'error', message: 'No se pudo leer la imagen con OCR.' });
     } finally {
       await worker?.terminate().catch(() => {});
       ocrBusy.current = false;
@@ -236,11 +204,31 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
     }
   }
 
+  const confirmedItem = cameraLabel && writtenLabel === cameraLabel ? byId.get(cameraLabel) : undefined;
+  const canRearm = Boolean(confirmedItem && boxDifference(confirmedItem.expected_boxes, confirmedItem.received_boxes) > 0);
+
   return [videoRef, {
-    camera, torch, toggleTorch, paused, automatic, pending: write.pending || ocrPending,
+    ...cameraControls, paused, automatic, pending: write.pending || ocrPending, saving: write.pending, ocrPending,
     unconfirmed: write.unconfirmed, feedback, selected, history, pause, resume, setAutomatic, select, record, readText,
+    canRearm, suspended,
+    blockCameraInput: (blocked: boolean) => { manualOpen.current = blocked; },
     manual: (code: string, automatic = false) => accept(code.trim(), false, automatic),
-    nextLabel: () => { if (!write.locked()) { gate.current.nextLabel(); setPaused(false); setSelectedId(''); } },
-    resolve: () => { if (inFlightItem.current) void record(inFlightItem.current); },
+    clearReview: () => {
+      if (write.locked() || ocrBusy.current) return;
+      setSelectedId('');
+      setFeedback(null);
+      resume();
+    },
+    nextLabel: () => {
+      if (write.locked() || !canRearm) return;
+      gate.current.nextLabel();
+      setPaused(false);
+      setCameraLabel('');
+      setWrittenLabel('');
+    },
+    resolve: () => {
+      const item = byId.get(write.unconfirmedItemId ?? '') ?? inFlightItem.current;
+      if (item) void record(item);
+    },
   }] as const;
 }
