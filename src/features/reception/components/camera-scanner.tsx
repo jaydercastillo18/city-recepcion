@@ -53,6 +53,7 @@ export function ScannerView({ videoRef, scanner, isAdmin, shipmentId, items }: {
     : !scanner.catalogReady ? 'Preparando códigos…'
     : !live ? 'Preparando cámara…'
     : review ? 'Producto detectado' : paused ? 'Escáner pausado' : 'Escáner activo';
+  const canResume = manualOpen || scanner.paused;
   const showLast = last && !review && !feedback && !scanner.pending && !scanner.unconfirmed;
   const expanded = !review && !feedback && !manualOpen && !showLast && !scanner.unconfirmed;
 
@@ -70,6 +71,9 @@ export function ScannerView({ videoRef, scanner, isAdmin, shipmentId, items }: {
 
       {live && <div className={cn('scan-target', paused && 'is-paused')} aria-hidden="true"><i /><i /><i /><i /><b /></div>}
       {live && !paused && !disabled && <p className="scan-hint">Alinea el código con la línea</p>}
+      {scanner.catalogReady && scanner.camera.status === 'preparing' && <div className="scan-camera-notice">
+        <p>Si el navegador pide permiso, acepta para abrir la cámara. También puedes buscar un código en Manual.</p>
+      </div>}
       {scanner.camera.message && <div className="scan-camera-notice">
         <Camera size={26} aria-hidden="true" />
         <p role="alert">{scanner.camera.message}</p>
@@ -92,10 +96,15 @@ export function ScannerView({ videoRef, scanner, isAdmin, shipmentId, items }: {
       <button type="button" aria-pressed={scanner.torch} disabled={!live || !scanner.camera.torch} onClick={() => void scanner.toggleTorch()}>
         <Flashlight size={20} aria-hidden="true" /> Linterna
       </button>
-      <button type="button" disabled={!live || disabled || manualOpen}
-        onClick={scanner.paused ? scanner.clearReview : scanner.pause}>
-        {scanner.paused ? <Play size={20} aria-hidden="true" /> : <Pause size={20} aria-hidden="true" />}
-        {scanner.paused ? 'Reanudar' : 'Pausar'}
+      <button type="button" disabled={disabled || (!live && !canResume)}
+        onClick={() => {
+          if (!canResume) { scanner.pause(); return; }
+          openManual(false);
+          scanner.clearReview();
+          if (scanner.camera.status === 'error') scanner.retry();
+        }}>
+        {canResume ? <Play size={20} aria-hidden="true" /> : <Pause size={20} aria-hidden="true" />}
+        {canResume ? 'Reanudar' : 'Pausar'}
       </button>
       <button type="button" disabled={!live || disabled} onClick={() => { openManual(false); void scanner.readText(); }}>
         <ScanText size={20} aria-hidden="true" /> OCR

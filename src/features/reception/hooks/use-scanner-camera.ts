@@ -7,6 +7,29 @@ type Zoom = { min: number; max: number; step: number };
 type Camera = { status: 'preparing' | 'active' | 'hidden' | 'error'; message?: string; torch?: boolean; zoom?: Zoom };
 type CameraConstraint = MediaTrackConstraintSet & { torch?: boolean; zoom?: number };
 
+function waitForVideoFrame(video: HTMLVideoElement, signal: AbortSignal) {
+  const hasFrame = () => video.videoWidth > 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+  if (hasFrame()) return Promise.resolve();
+
+  return new Promise<void>((resolve, reject) => {
+    const check = () => {
+      if (!hasFrame()) return;
+      cleanup();
+      resolve();
+    };
+    const cancel = () => { cleanup(); reject(signal.reason); };
+    const events = ['loadeddata', 'playing', 'resize'];
+    function cleanup() {
+      for (const name of events) video.removeEventListener(name, check);
+      signal.removeEventListener('abort', cancel);
+    }
+    if (signal.aborted) { cancel(); return; }
+    for (const name of events) video.addEventListener(name, check);
+    signal.addEventListener('abort', cancel, { once: true });
+    check();
+  });
+}
+
 export function useScannerCamera(enabled: boolean, onCode: (code: string) => void) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
@@ -31,6 +54,7 @@ export function useScannerCamera(enabled: boolean, onCode: (code: string) => voi
       }
 
       let alive = true;
+      const startupEvents = new AbortController();
       let stream: MediaStream | undefined;
       let controls: IScannerControls | undefined;
       let watchdog: number | undefined;
@@ -41,6 +65,7 @@ export function useScannerCamera(enabled: boolean, onCode: (code: string) => voi
 
       stop = () => {
         alive = false;
+        startupEvents.abort();
         window.clearTimeout(startup);
         window.clearInterval(watchdog);
         track?.removeEventListener('ended', ended);
@@ -79,10 +104,8 @@ export function useScannerCamera(enabled: boolean, onCode: (code: string) => voi
           element.srcObject = stream;
           await element.play();
           if (!alive) return;
-          if (!element.videoWidth || element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-            fail('La cámara se abrió sin imagen. Vuelve a intentar.');
-            return;
-          }
+          await waitForVideoFrame(element, startupEvents.signal);
+          if (!alive) return;
 
           trackRef.current = track;
           const capabilities = track.getCapabilities?.() as (MediaTrackCapabilities & { torch?: boolean; zoom?: Zoom }) | undefined;
