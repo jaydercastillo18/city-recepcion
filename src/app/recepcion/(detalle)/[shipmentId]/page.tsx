@@ -5,6 +5,7 @@ import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import type { Metadata } from 'next';
 import { getShipmentById, getShipmentItems } from '@/features/shipments/actions';
+import { getReceptionCatalogRevision } from '@/features/catalog/actions';
 import { getCurrentUser } from '@/features/auth/actions';
 import ShipmentReceptionClient from '@/features/reception/components/shipment-reception-client';
 
@@ -29,10 +30,11 @@ export default async function ShipmentReceptionPage({ params }: PageProps) {
   const { shipmentId } = await params;
 
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(shipmentId)) notFound();
-  const [shipment, data, authData] = await Promise.all([
+  const [shipment, data, authData, catalogRevision] = await Promise.all([
     getShipmentById(shipmentId),
     getShipmentItems(shipmentId),
     getCurrentUser(),
+    getReceptionCatalogRevision(),
   ]);
 
   if (!shipment) {
@@ -47,6 +49,8 @@ export default async function ShipmentReceptionPage({ params }: PageProps) {
       initialItems={data.items}
       initialIncidents={data.incidentCount}
       isAdmin={isAdmin}
+      userId={authData?.user.id}
+      catalogRevision={catalogRevision}
     />
   );
 }

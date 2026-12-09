@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { readDistributionPdf } from './distribution-pdf';
 import { normalizeHeader } from './format';
 import { aliases, MAX_FILE_BYTES, MAX_IMPORT_ROWS, parseShipmentWorkbook } from './parser';
 
@@ -47,6 +48,23 @@ export async function parseShipmentPdf(bytes: Uint8Array, fileName: string) {
   try {
     const pdf = await task.promise;
     if (!pdf.numPages || pdf.numPages > maxPages) throw new Error('El PDF debe tener entre 1 y 60 páginas.');
+    const firstPage = await pdf.getPage(1);
+    const firstContent = await firstPage.getTextContent();
+    const firstLines = linesFromRuns(firstContent.items.flatMap(item => 'str' in item && item.str.trim()
+      ? [{ text: item.str.trim(), x: item.transform[4], y: item.transform[5], width: item.width }]
+      : []));
+    const distribution = await readDistributionPdf(pdf, fileName, [...firstLines.map(line => line.map(run => run.text).join(' ')),
+      ...firstLines.flatMap(line => line.map(run => run.text)).filter(value => !/^FECHA DE ENVIO/.test(normalizeHeader(value)))]);
+    if (distribution) {
+      const preview = parseRows(distribution.rows, bytes, fileName);
+      const sentWithoutDescription = preview.rows.filter(row => row.expected_boxes > 0 &&
+        row.sourceRows.some(source => distribution.missingDescriptions.includes(source)));
+      if (sentWithoutDescription.length) preview.warnings.push({
+        code: 'missing_pdf_description', message: 'El PDF tiene líneas enviadas sin descripción. Se conserva el código original.',
+        count: sentWithoutDescription.length, rows: sentWithoutDescription.flatMap(row => row.sourceRows).slice(0, 30),
+      });
+      return preview;
+    }
     for (let number = 1; number <= pdf.numPages; number++) {
       const page = await pdf.getPage(number);
       const content = await page.getTextContent();
@@ -116,7 +134,11 @@ export async function parseShipmentPdf(bytes: Uint8Array, fileName: string) {
   }
 
   if (!header || !rows.length || metadata.length >= 79) throw new Error('No se encontró una tabla PDF importable.');
+  return parseRows([...metadata, header, ...rows], bytes, fileName);
+}
+
+function parseRows(rows: string[][], bytes: Uint8Array, fileName: string) {
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([...metadata, header, ...rows]), 'PDF');
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'PDF');
   return parseShipmentWorkbook(workbook, bytes, fileName, 'PDF');
 }

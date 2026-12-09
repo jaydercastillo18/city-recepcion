@@ -4,6 +4,7 @@ import { getShipmentHistory } from '@/features/shipments/actions';
 import ShipmentHistory from '@/features/shipments/components/shipment-history';
 import ActiveShipmentCard from '@/features/shipments/components/active-shipment-card';
 import ImportShipmentDialog from '@/features/shipments/components/import-shipment-dialog';
+import CatalogUpload from '@/features/catalog/catalog-upload';
 import { validShipmentDate } from '@/features/shipments/import/format';
 
 export const metadata: Metadata = { title: 'Envíos | Admin | City Recepción' };
@@ -35,6 +36,7 @@ export default async function AdminEnviosPage({ searchParams }: { searchParams: 
         <dt className="text-sm text-slate-300">{label}</dt><dd className="text-xl font-semibold tabular-nums">{value}</dd>
       </div>)}
     </dl>}
+    <CatalogUpload />
     <ShipmentHistory filters={filters} shipments={page?.shipments} count={page?.count} total={page?.stats.total} />
   </div>;
 }

@@ -3,13 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useScannerCamera } from './use-scanner-camera';
 import type { ReceptionCommand, ShipmentItem } from '@/types';
-import { boxDifference, createReceptionIndex } from '@/lib/reception';
-import { normalizeCode } from '@/lib/search/normalize';
+import { boxDifference } from '@/lib/reception';
+import { useReceptionCatalog } from '@/features/catalog/use-reception-catalog';
+import { createShipmentScanIndex } from '@/features/catalog/scan-match';
 import { ScannerGate } from '../scanner-gate';
 import { useReceptionWrite } from './use-reception-write';
 
 type Feedback = {
-  kind: 'unknown' | 'ambiguous' | 'fraction' | 'complete' | 'error' | 'connection';
+  kind: 'unknown' | 'ambiguous' | 'catalog' | 'fraction' | 'complete' | 'error' | 'connection';
   message: string;
   candidates?: readonly ShipmentItem[];
 };
@@ -24,10 +25,12 @@ export interface ScannerOptions {
   enabled: boolean;
   suspended?: boolean;
   userId?: string;
+  catalogRevision?: string | null;
 }
 
-export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabled, suspended = false, userId }: ScannerOptions) {
-  const index = useMemo(() => createReceptionIndex(items), [items]);
+export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabled, suspended = false, userId, catalogRevision }: ScannerOptions) {
+  const catalog = useReceptionCatalog(shipmentId, userId, catalogRevision);
+  const find = useMemo(() => createShipmentScanIndex(items, catalog.aliases), [items, catalog.aliases]);
   const byId = useMemo(() => new Map(items.map(item => [item.id, item])), [items]);
   const gate = useRef(new ScannerGate());
   const audio = useRef<AudioContext | null>(null);
@@ -136,10 +139,10 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
   }
 
   function accept(code: string, fromCamera: boolean, keyboardAutomatic = false) {
-    const normalized = normalizeCode(code);
-    if (!normalized || ocrBusy.current || write.locked() || (fromCamera && (suspended || manualOpen.current))) return;
-    const matches = index.matchNormalized(normalized);
-    const item = matches.length === 1 ? matches[0] : null;
+    if (ocrBusy.current || write.locked() || (fromCamera && (suspended || manualOpen.current))) return;
+    const { normalized, candidates: matches, ambiguous, auto } = find(code);
+    if (!normalized) return;
+    const item = !ambiguous && matches.length === 1 ? matches[0] : null;
     if (fromCamera) {
       const label = item?.id ?? normalized;
       if (!gate.current.accept(label, false)) return;
@@ -157,7 +160,7 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
         : { kind: 'unknown', message: code });
       return;
     }
-    const autoRegister = (fromCamera && automatic) || keyboardAutomatic;
+    const autoRegister = ((fromCamera && automatic) || keyboardAutomatic) && catalog.available && auto;
     if (autoRegister && boxDifference(item.expected_boxes, item.received_boxes) >= 1) {
       void record(item, { action: 'receive', quantity: 1, notes: fromCamera ? 'Escaneo de caja' : 'Lectura por teclado' }, fromCamera);
     } else {
@@ -167,11 +170,13 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
         setFeedback(remaining > 0
           ? { kind: 'fraction', message: `Quedan ${remaining} cajas. Confirma la cantidad.` }
           : { kind: 'complete', message: 'Este producto ya está completo. Verifica la caja.' });
+      } else if (!auto && fromCamera) {
+        setFeedback({ kind: 'catalog', message: 'Producto identificado. Confirma cuántas cajas estás recibiendo.' });
       }
     }
   }
 
-  const [videoRef, cameraControls] = useScannerCamera(enabled, code => accept(code, true));
+  const [videoRef, cameraControls] = useScannerCamera(enabled && catalog.ready, code => accept(code, true));
 
   async function readText() {
     const video = videoRef.current;
@@ -190,7 +195,7 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
       worker = await createWorker('eng');
       const { data } = await worker.recognize(frame);
       const tokens = data.text.split(/\r?\n|\s+/).concat(data.text.split(/\r?\n/));
-      const candidates = [...new Set(tokens.flatMap(token => index.match(token)))];
+      const candidates = [...new Set(tokens.flatMap(token => find(token).candidates))];
       if (candidates.length === 1) select(candidates[0]);
       else setFeedback(candidates.length
         ? { kind: 'ambiguous', message: 'OCR encontró varios productos. Elige el correcto.', candidates }
@@ -210,7 +215,7 @@ export function useScannerSession({ shipmentId, items, onUpdate, onSelect, enabl
   return [videoRef, {
     ...cameraControls, paused, automatic, pending: write.pending || ocrPending, saving: write.pending, ocrPending,
     unconfirmed: write.unconfirmed, feedback, selected, history, pause, resume, setAutomatic, select, record, readText,
-    canRearm, suspended,
+    canRearm, suspended, catalogReady: catalog.ready, catalogAvailable: catalog.available, refreshCatalog: catalog.refresh,
     blockCameraInput: (blocked: boolean) => { manualOpen.current = blocked; },
     manual: (code: string, automatic = false) => accept(code.trim(), false, automatic),
     clearReview: () => {

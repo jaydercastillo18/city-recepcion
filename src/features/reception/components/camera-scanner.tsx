@@ -4,6 +4,9 @@ import { useState, type RefObject } from 'react';
 import { Camera, Check, ChevronDown, Flashlight, Keyboard, Pause, Play, ScanLine, ScanText, X } from 'lucide-react';
 import { useScannerSession, type ScannerOptions } from '../hooks/use-scanner-session';
 import { boxDifference, parseBoxQuantity } from '@/lib/reception';
+import type { ShipmentItem } from '@/types';
+import { searchItems } from '@/lib/search/search';
+import { verifyReceptionCode } from '@/features/catalog/actions';
 import { cn } from '@/lib/utils';
 import './industrial-reception.css';
 
@@ -20,7 +23,7 @@ export default function CameraScanner({ isAdmin, ...options }: Props) {
 function InlineScanner({ options, isAdmin }: { options: Omit<ScannerOptions, 'enabled'>; isAdmin?: boolean }) {
   const [videoRef, scanner] = useScannerSession({ ...options, enabled: true });
   return <div className="industrial-inline">
-    <ScannerView videoRef={videoRef} scanner={scanner} isAdmin={isAdmin} />
+    <ScannerView videoRef={videoRef} scanner={scanner} isAdmin={isAdmin} shipmentId={options.shipmentId} items={options.items} />
     <details className="industrial-session-log">
       <summary>Movimientos de esta sesión</summary>
       <ScannerHistory scanner={scanner} />
@@ -28,8 +31,8 @@ function InlineScanner({ options, isAdmin }: { options: Omit<ScannerOptions, 'en
   </div>;
 }
 
-export function ScannerView({ videoRef, scanner, isAdmin }: {
-  videoRef: RefObject<HTMLVideoElement | null>; scanner: Scanner; isAdmin?: boolean;
+export function ScannerView({ videoRef, scanner, isAdmin, shipmentId, items }: {
+  videoRef: RefObject<HTMLVideoElement | null>; scanner: Scanner; isAdmin?: boolean; shipmentId: string; items: ShipmentItem[];
 }) {
   const [manualOpen, setManualOpen] = useState(false);
   const [keyboardAutomatic, setKeyboardAutomatic] = useState(false);
@@ -47,6 +50,7 @@ export function ScannerView({ videoRef, scanner, isAdmin }: {
     : scanner.ocrPending ? 'Leyendo texto…'
     : scanner.camera.status === 'error' ? 'Cámara no disponible'
     : scanner.camera.status === 'hidden' ? 'Cámara en pausa'
+    : !scanner.catalogReady ? 'Preparando códigos…'
     : !live ? 'Preparando cámara…'
     : review ? 'Producto detectado' : paused ? 'Escáner pausado' : 'Escáner activo';
   const showLast = last && !review && !feedback && !scanner.pending && !scanner.unconfirmed;
@@ -100,6 +104,9 @@ export function ScannerView({ videoRef, scanner, isAdmin }: {
         <Keyboard size={20} aria-hidden="true" /> Manual
       </button>
     </div>
+    {scanner.catalogReady && !scanner.catalogAvailable && <p className="scan-notice" role="status">
+      El catálogo no está disponible. Las lecturas requieren confirmación.
+    </p>}
     {scanner.optionError && <p className="scan-notice" role="alert">{scanner.optionError}</p>}
 
     {manualOpen && <div className="scan-review">
@@ -131,6 +138,8 @@ export function ScannerView({ videoRef, scanner, isAdmin }: {
         </div>
         <button type="button" className="industrial-icon" aria-label="Descartar aviso" disabled={disabled} onClick={scanner.clearReview}><X size={19} /></button>
       </div>
+      {isAdmin && feedback.kind === 'unknown' && feedback.message.length <= 160 && scanner.catalogAvailable &&
+        <LinkScannedCode key={feedback.message} code={feedback.message} shipmentId={shipmentId} items={items} scanner={scanner} />}
       {feedback.candidates && <ul className="scan-candidates">
         {feedback.candidates.map(candidate => <li key={candidate.id}>
           <button type="button" disabled={disabled} onClick={() => scanner.select(candidate)}>
@@ -157,6 +166,54 @@ export function ScannerView({ videoRef, scanner, isAdmin }: {
       </div>
     )}
   </section>;
+}
+
+function LinkScannedCode({ code, shipmentId, items, scanner }: {
+  code: string; shipmentId: string; items: ShipmentItem[]; scanner: Scanner;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [item, setItem] = useState<ShipmentItem>();
+  const [isBox, setIsBox] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const [saved, setSaved] = useState(false);
+  if (!open) return <button type="button" className="industrial-button industrial-secondary" onClick={() => setOpen(true)}>
+    Vincular a un producto de la remesa
+  </button>;
+
+  async function confirm() {
+    if (!item || saving || saved) return;
+    setSaving(true);
+    try {
+      const result = await verifyReceptionCode(shipmentId, item.id, code, isBox);
+      if (result.error) { setMessage(result.error); return; }
+      const ready = await scanner.refreshCatalog();
+      setSaved(true);
+      setMessage(ready ? 'Código vinculado. Vuelve a escanear para recibir.' : 'Código guardado. Actualiza la remesa antes de volver a escanear.');
+    } catch { setMessage('No se pudo confirmar la asociación. Reenvía los mismos datos para verificar.'); }
+    finally { setSaving(false); }
+  }
+
+  return <div className="scan-correction">
+    {!saved && (item ? <>
+      <p>{item.product_name} · {item.code_original || 'Sin código en la remesa'}</p>
+      <label><input type="checkbox" checked={isBox} disabled={saving} onChange={event => setIsBox(event.target.checked)} /> Verifiqué que este código corresponde a una caja completa</label>
+      <div className="scan-actions">
+        <button type="button" className="industrial-button industrial-secondary" disabled={saving} onClick={() => { setItem(undefined); setIsBox(false); }}>Cambiar producto</button>
+        <button type="button" className="industrial-button" disabled={saving} onClick={() => void confirm()}>{saving ? 'Guardando…' : 'Confirmar vínculo'}</button>
+      </div>
+    </> : <>
+      <input type="search" aria-label="Buscar producto para vincular" placeholder="Código o nombre" className="industrial-input" value={query}
+        onChange={event => setQuery(event.target.value)} />
+      {query.trim() && <ul className="scan-candidates">{searchItems(items, query).slice(0, 20).map(candidate => <li key={candidate.id}>
+        <button type="button" onClick={() => { setItem(candidate); setMessage(''); }}>
+          {candidate.product_name}<small>{candidate.code_original} · {candidate.supplier}</small>
+        </button>
+      </li>)}</ul>}
+    </>)}
+    {message && <p role={saved ? 'status' : 'alert'}>{message}</p>}
+  </div>;
 }
 
 function ProductReview({ item, scanner, isAdmin }: {
@@ -197,7 +254,7 @@ function ProductReview({ item, scanner, isAdmin }: {
       <div><dt>Recibidas</dt><dd>{item.received_boxes}</dd></div>
       <div><dt>Pendientes</dt><dd>{remaining}</dd></div>
     </dl>
-    {feedback && <div className="scan-notice" role={feedback.kind === 'fraction' ? 'status' : 'alert'}>
+    {feedback && <div className="scan-notice" role={feedback.kind === 'fraction' || feedback.kind === 'catalog' ? 'status' : 'alert'}>
       {feedback.kind === 'connection' && <strong>Error de conexión</strong>}
       <p>{feedback.message}</p>
     </div>}

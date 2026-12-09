@@ -20,6 +20,8 @@ interface ShipmentReceptionClientProps {
   initialItems: ShipmentItem[];
   initialIncidents: number;
   isAdmin?: boolean;
+  userId?: string;
+  catalogRevision?: string | null;
 }
 
 const FILTERS: { value: SearchFilter; label: string }[] = [
@@ -36,6 +38,8 @@ export default function ShipmentReceptionClient({
   initialItems,
   initialIncidents,
   isAdmin,
+  userId,
+  catalogRevision,
 }: ShipmentReceptionClientProps) {
   const { items, updateItem: handleItemUpdate, status, incidentCount, refresh, refreshing, refreshError } =
     useReceptionItems(shipment.id, initialItems, shipment.status, initialIncidents);
@@ -164,7 +168,7 @@ export default function ShipmentReceptionClient({
           <Zap className="w-4 h-4 text-amber-400 fill-amber-400" aria-hidden="true" />
           MODO RECEPCIÓN RÁPIDA
         </Link>
-        <CameraScanner isAdmin={isAdmin} shipmentId={shipment.id} items={items} onUpdate={handleItemUpdate} onSelect={setSelectedId} />
+        <CameraScanner isAdmin={isAdmin} userId={userId} catalogRevision={catalogRevision} shipmentId={shipment.id} items={items} onUpdate={handleItemUpdate} onSelect={setSelectedId} />
       </div>}
 
       {selectedId && items.some(i => i.id === selectedId) && <section className="space-y-2" aria-label="Producto escaneado">

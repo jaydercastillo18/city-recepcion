@@ -9,6 +9,8 @@ import { suggestShipmentNumber, validShipmentDate } from '../import/format';
 import { IMPORT_DESTINATION } from '../import/config';
 import type { ImportPreview, ImportResult } from '../import/types';
 
+const catalogLabels = { exact: 'Exactas', leadingZero: 'Ceros por validar', ambiguous: 'Ambiguas', unknown: 'Desconocidas' } as const;
+
 export default function ImportShipmentDialog() {
   const [open, setOpen] = useState(false);
   return <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -115,6 +117,9 @@ function ImportSession({ onClose }: { onClose: () => void }) {
               <div><p className="text-xl font-bold">{preview.productCount}</p><p className="text-xs text-slate-300">Productos a importar</p></div>
               <div><p className="text-xl font-bold text-fuchsia-200">{preview.totalBoxes}</p><p className="text-xs text-slate-300">Cajas enviadas</p></div>
             </div>
+            {preview.catalog && <dl className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl border border-purple-800 p-3" aria-label="Coincidencias con el catálogo">
+              {Object.entries(catalogLabels).map(([key, label]) => <div key={key}><dt>{label}</dt><dd className="font-semibold">{preview.catalog?.[key as keyof typeof catalogLabels]}</dd></div>)}
+            </dl>}
             <details className="text-sm text-slate-300"><summary className="cursor-pointer min-h-11">Columnas detectadas · Encabezado en fila {preview.headerRow}</summary>
               <p>{preview.columns.map(column => column.header).join(' · ')}</p>
             </details>
@@ -127,7 +132,7 @@ function ImportSession({ onClose }: { onClose: () => void }) {
                 <thead className="bg-purple-950 text-purple-100"><tr>{['Fila(s)', 'Proveedor', 'Código', 'Producto', 'Cajas enviadas', 'Validación'].map(label => <th key={label} className="p-3" scope="col">{label}</th>)}</tr></thead>
                 <tbody>{preview.rows.slice(page * 50, (page + 1) * 50).map((row, index) => <tr key={`${page}-${index}`} className="border-t border-purple-950">
                   <td className="p-3 text-slate-400">{row.sourceRows.join(', ')}</td><td className="p-3">{row.supplier || '—'}</td><td className="p-3 font-mono whitespace-pre-wrap">{row.code_original || '(vacío)'}</td><td className="p-3 min-w-40">{row.product_name || '(sin nombre)'}</td><td className="p-3 font-bold tabular-nums">{row.expected_boxes}</td>
-                  <td className={`p-3 ${row.validation === 'error' ? 'text-red-300' : row.validation === 'ready' ? 'text-emerald-300' : 'text-amber-200'}`}>{row.messages.join(' · ') || 'Listo para importar'}</td>
+                  <td className={`p-3 ${row.validation === 'error' ? 'text-red-300' : row.validation === 'ready' ? 'text-emerald-300' : 'text-amber-200'}`}>{row.messages.join(' · ') || 'Listo para importar'}{row.catalogMatch && <small className="block text-slate-300">Catálogo · {catalogLabels[row.catalogMatch]}</small>}</td>
                 </tr>)}</tbody>
               </table>
             </div>

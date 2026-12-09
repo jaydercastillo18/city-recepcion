@@ -5,6 +5,7 @@ import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import type { Metadata, Viewport } from 'next';
 import { getShipmentById, getShipmentItems } from '@/features/shipments/actions';
+import { getReceptionCatalogRevision } from '@/features/catalog/actions';
 import { getCurrentUser } from '@/features/auth/actions';
 import QuickReceptionClient from '@/features/reception/components/quick-reception-client';
 
@@ -31,10 +32,11 @@ export default async function RecepcionRapidaPage({ params, searchParams }: Page
   const { shipmentId } = await params;
 
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(shipmentId)) notFound();
-  const [shipment, data, authData, { panel }] = await Promise.all([
+  const [shipment, data, authData, catalogRevision, { panel }] = await Promise.all([
     getShipmentById(shipmentId),
     getShipmentItems(shipmentId),
     getCurrentUser(),
+    getReceptionCatalogRevision(),
     searchParams,
   ]);
 
@@ -50,6 +52,7 @@ export default async function RecepcionRapidaPage({ params, searchParams }: Page
       initialItems={data.items}
       initialIncidents={data.incidentCount}
       isAdmin={isAdmin}
+      catalogRevision={catalogRevision}
       userId={authData?.user.id}
       initialPanel={panel === 'products' || panel === 'more' ? panel : undefined}
     />

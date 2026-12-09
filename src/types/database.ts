@@ -260,6 +260,14 @@ export interface Database {
     };
     Views: Record<string, never>;
     Functions: {
+      replace_reception_catalog: { Args: { p_products: Json }; Returns: number };
+      reception_catalog_revision: { Args: Record<string, never>; Returns: string | null };
+      match_reception_catalog: { Args: { p_codes: string[] }; Returns: Json };
+      reception_catalog_projection: { Args: { p_shipment_id: string }; Returns: Json };
+      verify_reception_code: {
+        Args: { p_shipment_id: string; p_item_id: string; p_code: string; p_is_box: boolean };
+        Returns: undefined;
+      };
       attendance_admin_command: {
         Args: { p_action: string; p_data: Json };
         Returns: Json;

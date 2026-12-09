@@ -1,3 +1,5 @@
+import type { CatalogMatch } from '@/features/catalog/catalog';
+
 export interface ImportItem {
   supplier: string;
   code_original: string;
@@ -16,6 +18,7 @@ export interface PreviewRow extends ImportItem {
   sourceRows: number[];
   validation: 'ready' | 'warning' | 'omitted' | 'error';
   messages: string[];
+  catalogMatch?: CatalogMatch;
 }
 
 export interface ImportPreview {
@@ -35,6 +38,7 @@ export interface ImportPreview {
   errors: string[];
   rows: PreviewRow[];
   items: ImportItem[];
+  catalog?: Record<CatalogMatch, number>;
 }
 
 export interface ImportResult {

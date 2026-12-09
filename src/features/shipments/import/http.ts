@@ -17,9 +17,9 @@ export async function requireImportAdmin(request: Request) {
   return supabase;
 }
 
-export async function readImportUpload(request: Request) {
+export async function readImportForm(request: Request) {
   const contentType = request.headers.get('content-type') ?? '';
-  if (!contentType.startsWith('multipart/form-data;')) throw new ImportHttpError('Selecciona un archivo de envío.');
+  if (!contentType.startsWith('multipart/form-data;')) throw new ImportHttpError('Selecciona un archivo para importar.');
   const limit = MAX_FILE_BYTES + 256 * 1024;
   if (Number(request.headers.get('content-length')) > limit) throw new ImportHttpError('El archivo supera 5 MB.', 413);
   const reader = request.body?.getReader();
@@ -36,6 +36,11 @@ export async function readImportUpload(request: Request) {
   let form: FormData;
   try { form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': contentType } }).formData(); }
   catch { throw new ImportHttpError('No se pudo leer la carga del archivo.'); }
+  return form;
+}
+
+export async function readImportUpload(request: Request) {
+  const form = await readImportForm(request);
   const file = form.get('file');
   if (!(file instanceof File)) throw new ImportHttpError('Selecciona un archivo .xlsx, .xls, .csv o .pdf.');
   const sheet = form.get('sheetName');

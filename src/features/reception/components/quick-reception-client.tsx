@@ -22,15 +22,15 @@ const titles: Record<Panel, string> = {
   history: 'Movimientos de la sesión',
 };
 
-export default function QuickReceptionClient({ shipment, initialItems, initialIncidents, isAdmin, initialPanel, userId }: {
-  shipment: Shipment; initialItems: ShipmentItem[]; initialIncidents: number; isAdmin?: boolean; initialPanel?: 'products' | 'more'; userId?: string;
+export default function QuickReceptionClient({ shipment, initialItems, initialIncidents, isAdmin, initialPanel, userId, catalogRevision }: {
+  shipment: Shipment; initialItems: ShipmentItem[]; initialIncidents: number; isAdmin?: boolean; initialPanel?: 'products' | 'more'; userId?: string; catalogRevision?: string | null;
 }) {
   const { items, updateItem, status, incidentCount, refresh, refreshing, refreshError } =
     useReceptionItems(shipment.id, initialItems, shipment.status, initialIncidents);
   const [panel, setPanel] = useState<Panel | null>(initialPanel ?? null);
   const receiving = status === 'receiving';
   const [videoRef, scanner] = useScannerSession({
-    shipmentId: shipment.id, items, onUpdate: updateItem, enabled: receiving, suspended: Boolean(panel), userId,
+    shipmentId: shipment.id, items, onUpdate: updateItem, enabled: receiving, suspended: Boolean(panel), userId, catalogRevision,
   });
   const stats = useMemo(() => receptionStats(items), [items]);
   const progress = calcProgress(stats.total_valid, stats.total_expected);
@@ -49,7 +49,7 @@ export default function QuickReceptionClient({ shipment, initialItems, initialIn
 
     <div className="industrial-main">
       {receiving
-        ? <ScannerView videoRef={videoRef} scanner={scanner} isAdmin={isAdmin} />
+        ? <ScannerView videoRef={videoRef} scanner={scanner} isAdmin={isAdmin} shipmentId={shipment.id} items={items} />
         : <>
           <p className="industrial-empty">La remesa está {status === 'completed' ? 'finalizada' : status === 'cancelled' ? 'cancelada' : 'en borrador'}.</p>
           {scanner.unconfirmed && <button type="button" className="industrial-button" disabled={scanner.saving} onClick={scanner.resolve}>
@@ -69,7 +69,7 @@ export default function QuickReceptionClient({ shipment, initialItems, initialIn
       {panel === 'more' && <div className="industrial-menu">
         <button type="button" onClick={() => setPanel('summary')}><ClipboardList size={21} aria-hidden="true" /> Resumen de recepción <ChevronRight aria-hidden="true" size={18} /></button>
         <button type="button" onClick={() => setPanel('history')}><History size={21} aria-hidden="true" /> Movimientos de la sesión <ChevronRight aria-hidden="true" size={18} /></button>
-        <button type="button" disabled={refreshing} onClick={() => void refresh()}><RefreshCw size={21} aria-hidden="true" /> {refreshing ? 'Actualizando…' : 'Actualizar cantidades'}</button>
+        <button type="button" disabled={refreshing} onClick={() => { void refresh(); void scanner.refreshCatalog(); }}><RefreshCw size={21} aria-hidden="true" /> {refreshing ? 'Actualizando…' : 'Actualizar cantidades'}</button>
         {refreshError && <p role="alert" className="scan-notice">No se pudieron actualizar las cantidades.</p>}
         <Link href={detailUrl} prefetch={false}><PackageSearch size={21} aria-hidden="true" /> Recepción normal e incidencias <ChevronRight aria-hidden="true" size={18} /></Link>
       </div>}
