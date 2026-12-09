@@ -42,7 +42,7 @@ export function generateShipmentPdf(data: ReportData): Uint8Array {
   }
   table('DATOS DEL ENVÍO', ['Envío', 'Destino', 'Fecha de envío', 'Estado'], [[shipment.shipment_number, shipment.destination, formatDate(shipment.shipment_date, 'long'), shipmentReportStatus(shipment)]], 9);
   table('RESPONSABLE Y EMISIÓN', ['Responsable de emisión (sesión activa)', 'Fecha y hora'], [[responsible, generatedAt]], 9);
-  table('RESUMEN GENERAL', ['Esperadas', 'Recibidas', 'Faltantes', 'Completos', 'Parciales', 'Pendientes', 'Excesos', 'Observaciones / incidencias'], [[stats.total_expected, stats.total_received, stats.boxes_missing, stats.total_complete, stats.total_partial, stats.total_pending, stats.total_excess, incidents.length]]);
+  table('RESUMEN GENERAL', ['Esperadas', 'Recibidas', 'Válidas', 'Faltantes', 'Cajas excedentes', 'Completos', 'Parciales', 'Pendientes', 'Excesos', 'Observaciones / incidencias'], [[stats.total_expected, stats.total_received, stats.total_valid, stats.boxes_missing, stats.boxes_excess, stats.total_complete, stats.total_partial, stats.total_pending, stats.total_excess, incidents.length]]);
   const closing = finalizationRows(shipment);
   if (closing.length) table('AUDITORÍA DEL CIERRE', ['Concepto', 'Valor'], closing, 9);
   const headers = ['Proveedor', 'Código', 'Producto', 'Esperadas', 'Recibidas', 'Diferencia*', 'Estado', 'Observación / incidencia'];
@@ -50,8 +50,9 @@ export function generateShipmentPdf(data: ReportData): Uint8Array {
   table('DETALLE COMPLETO · *Diferencia = recibidas - esperadas', headers, rows(items));
   const missing = items.filter(item => item.expected_boxes > item.received_boxes);
   table('FALTANTES · Incluye pendientes y parciales', headers, missing.length ? rows(missing) : [['Sin cajas faltantes', '', '', '', '', '', '', '']]);
+  const itemsById = new Map(items.map(item => [item.id, item]));
   const notes = incidents.map(incident => {
-    const item = items.find(item => item.id === incident.shipment_item_id);
+    const item = incident.shipment_item_id ? itemsById.get(incident.shipment_item_id) : undefined;
     return [item?.supplier || '-', item?.code_original || '-', item?.product_name || 'General del envío', incident.type === 'other' ? 'Observación' : incident.type, incident.description, reportDate(incident.created_at), incident.resolved_at ? 'Resuelto' : 'Abierto'];
   });
   table('OBSERVACIONES / INCIDENCIAS', ['Proveedor', 'Código', 'Producto', 'Tipo', 'Descripción', 'Fecha y hora', 'Estado'], notes.length ? notes : [['Sin observaciones ni incidencias', '', '', '', '', '', '']]);

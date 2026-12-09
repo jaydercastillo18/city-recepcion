@@ -1,153 +1,78 @@
-'use client';
-import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Truck, ChevronRight, CheckCircle2, Clock, XCircle, Edit, AlertTriangle } from 'lucide-react';
+import Form from 'next/form';
+import type { ShipmentWithQuantities } from '@/types';
+import { calcProgress, formatDate, formatPercent, getShipmentStatusLabel } from '@/lib/utils';
 import DeleteShipmentDialog from './delete-shipment-dialog';
 import ShipmentReportButtons from '@/features/reception/components/shipment-report-buttons';
-import { formatDate, calcProgress, formatPercent, getShipmentStatusLabel, cn } from '@/lib/utils';
-import { normalizeHeader } from '../import/format';
-import type { Shipment, ShipmentStatus } from '@/types';
 
-const statusIcons: Record<ShipmentStatus, React.ReactNode> = {
-  draft: <Edit className="w-4 h-4 text-slate-400" aria-hidden="true" />,
-  receiving: <Clock className="w-4 h-4 text-blue-400" aria-hidden="true" />,
-  completed: <CheckCircle2 className="w-4 h-4 text-emerald-400" aria-hidden="true" />,
-  cancelled: <XCircle className="w-4 h-4 text-red-400" aria-hidden="true" />,
-};
+const states = [
+  ['', 'Todos'], ['receiving', 'En recepción'], ['completed', 'Completados'],
+  ['draft', 'Borradores'], ['cancelled', 'Cancelados'],
+];
 
-const statusClasses: Record<ShipmentStatus, string> = {
-  draft: 'bg-slate-800 text-slate-300 border-slate-700',
-  receiving: 'bg-blue-900/60 text-blue-300 border-blue-700/50',
-  completed: 'bg-emerald-900/60 text-emerald-300 border-emerald-700/50',
-  cancelled: 'bg-red-900/60 text-red-300 border-red-700/50',
-};
-
-function ShipmentRow({ shipment }: { shipment: Shipment }) {
-  const progress = calcProgress(
-    shipment.total_received_boxes,
-    shipment.total_expected_boxes
-  );
-  const status = shipment.status as ShipmentStatus;
-  const closedWithShortage = status === 'completed' && shipment.finalized_with_shortage;
-
-  return (
-    <div className="card-base p-4 hover:border-slate-700 transition-all flex flex-col sm:flex-row sm:items-center gap-4 justify-between">
-      <Link
-        href={`/recepcion/${shipment.id}`}
-        className="flex flex-wrap sm:flex-nowrap items-center gap-4 flex-1 min-w-0 group"
-      >
-        {/* Status icon */}
-        <div className="flex-shrink-0 w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center">
-          {closedWithShortage ? <AlertTriangle className="w-4 h-4 text-amber-300" /> : statusIcons[status]}
-        </div>
-
-        {/* Info */}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center flex-wrap gap-2 mb-0.5">
-            <span className="font-mono text-xs text-slate-400 break-all">
-              {shipment.shipment_number}
-            </span>
-            <span
-              className={cn(
-                'text-xs px-2 py-0.5 rounded-full border font-medium',
-                closedWithShortage ? 'bg-amber-950/60 text-amber-200 border-amber-700/50' : statusClasses[status]
-              )}
-            >
-              {closedWithShortage ? `Cerrado con ${shipment.missing_boxes_at_finalization ?? 0} faltantes` : getShipmentStatusLabel(status)}
-            </span>
-          </div>
-          <p className="font-semibold text-white truncate group-hover:text-blue-300 transition-colors">
-            {shipment.destination}
-          </p>
-          <p className="text-xs text-slate-400 mt-0.5">
-            {formatDate(shipment.shipment_date)}
-            {shipment.source_file_name && <span className="block break-all mt-1">Archivo: {shipment.source_file_name}</span>}
-          </p>
-        </div>
-
-        {/* Progress */}
-        <div className="w-full sm:w-auto flex-shrink-0 text-left sm:text-right pl-14 sm:pl-0">
-          <p className="text-sm font-bold text-white tabular-nums">
-            {shipment.total_received_boxes} / {shipment.total_expected_boxes} cajas
-          </p>
-          <p
-            className={cn(
-              'text-xs font-medium tabular-nums',
-              progress >= 100 ? 'text-emerald-400' : 'text-slate-400'
-            )}
-          >
-            {formatPercent(progress)}
-          </p>
-          {/* Mini barra */}
-          <div className="progress-bar mt-1 w-20" style={{ height: '4px' }}>
-            <div
-              className="progress-bar-fill"
-              style={{ width: `${Math.min(progress, 100)}%`, height: '4px' }}
-            />
-          </div>
-        </div>
-      </Link>
-
-      {/* Acciones para el envío (PDF, Excel, Finalizar) */}
-      <div className="flex items-center justify-between sm:justify-end gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-800 flex-shrink-0">
-        <ShipmentReportButtons
-          shipmentId={shipment.id}
-          shipmentNumber={shipment.shipment_number}
-          destination={shipment.destination}
-          status={shipment.status}
-          isAdmin={true}
-          variant="compact"
-        />
-        <DeleteShipmentDialog shipmentId={shipment.id} />
-
-        <Link
-          href={`/recepcion/${shipment.id}`}
-          className="p-2 rounded-lg text-slate-500 hover:text-white hover:bg-slate-800 transition-colors"
-          title="Ver recepción"
-          aria-label={`Abrir recepción de ${shipment.shipment_number}`}
-        >
-          <ChevronRight className="w-5 h-5 flex-shrink-0" aria-hidden="true" />
-        </Link>
+function ShipmentRow({ shipment }: { shipment: ShipmentWithQuantities }) {
+  return <article className="card-base p-3 sm:p-4">
+    <Link href={`/recepcion/${shipment.id}`} prefetch={false} className="flex flex-wrap justify-between gap-3 rounded-lg focus-visible:ring-2 focus-visible:ring-fuchsia-300">
+      <div className="min-w-0">
+        <h3 className="font-semibold text-white break-words">{shipment.destination}</h3>
+        <p className="text-sm text-slate-300 break-words">{formatDate(shipment.shipment_date)} · {shipment.shipment_number}</p>
+        <p className="text-sm text-fuchsia-200">
+          {shipment.finalized_with_shortage ? `Cerrado con ${shipment.missing_boxes_at_finalization} faltantes` : getShipmentStatusLabel(shipment.status)}
+        </p>
       </div>
-    </div>
-  );
+      <div className="text-sm tabular-nums">
+        <p className="font-semibold">{shipment.total_received_boxes} / {shipment.total_expected_boxes} cajas</p>
+        <p className="text-slate-300">{shipment.total_expected_boxes ? formatPercent(calcProgress(shipment.valid_boxes, shipment.total_expected_boxes)) : 'Sin cajas esperadas'}</p>
+      </div>
+    </Link>
+    <details className="mt-2 border-t border-slate-800">
+      <summary className="cursor-pointer py-2 text-sm font-medium text-slate-300">Acciones del envío</summary>
+      {shipment.source_file_name && <p className="text-sm text-slate-300 break-words mb-2">{shipment.source_file_name}</p>}
+      <div className="flex items-center flex-wrap gap-2">
+        <ShipmentReportButtons shipmentId={shipment.id} shipmentNumber={shipment.shipment_number} destination={shipment.destination}
+          status={shipment.status} finalizedWithShortage={shipment.finalized_with_shortage} isAdmin variant="compact" />
+        <DeleteShipmentDialog shipmentId={shipment.id} />
+      </div>
+    </details>
+  </article>;
 }
 
-export default function ShipmentHistory({ shipments }: { shipments: Shipment[] }) {
-  const [status, setStatus] = useState('all');
-  const [query, setQuery] = useState('');
-  const [date, setDate] = useState('');
-  const [destination, setDestination] = useState('');
-  const destinations = useMemo(() => [...new Set(shipments.map(shipment => shipment.destination))].sort((a, b) => a.localeCompare(b, 'es')), [shipments]);
-  const filtered = useMemo(() => shipments.filter(shipment => {
-    const [year, month, day] = shipment.shipment_date.split('-');
-    const search = normalizeHeader([shipment.shipment_number, shipment.destination, shipment.shipment_date, formatDate(shipment.shipment_date), day + '/' + month + '/' + year].join(' '));
-    return (status === 'all' || shipment.status === status) && (!date || shipment.shipment_date === date)
-      && (!destination || shipment.destination === destination) && search.includes(normalizeHeader(query));
-  }), [shipments, status, query, date, destination]);
-  const months = useMemo(() => {
-    const groups = new Map<string, Shipment[]>();
-    for (const shipment of filtered) {
-      const month = shipment.shipment_date.slice(0, 7);
-      groups.set(month, [...(groups.get(month) ?? []), shipment]);
+type Filters = { page: number; query: string; date: string; status: string; destination: string };
+
+export default function ShipmentHistory({ shipments, filters, count = 0, total = 0 }: {
+  shipments?: ShipmentWithQuantities[]; filters: Filters; count?: number; total?: number;
+}) {
+  function href(page: number) {
+    const params = new URLSearchParams({ page: String(page) });
+    for (const [key, value] of Object.entries({ q: filters.query, date: filters.date, status: filters.status, destination: filters.destination })) {
+      if (value) params.set(key, value);
     }
-    return [...groups.entries()].sort(([a], [b]) => b.localeCompare(a));
-  }, [filtered]);
-  return <div className="space-y-5">
-    <section className="card-base p-4 space-y-3" aria-label="Filtros del histórico">
-      <label className="block text-sm text-slate-300">Buscar envío<input className="import-input" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Número, destino o fecha" /></label>
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Estado del envío">
-        {[['all', 'Todos'], ['receiving', 'En recepción'], ['completed', 'Completados'], ['draft', 'Borradores'], ['cancelled', 'Cancelados']].map(([value, label]) => <button key={value} className={status === value ? 'btn-primary px-3 text-sm' : 'btn-ghost px-3 text-sm'} aria-pressed={status === value} onClick={() => setStatus(value)}>{label}</button>)}
+    return `/admin/envios?${params}`;
+  }
+  const pages = Math.max(1, Math.min(10000, Math.ceil(count / 20)));
+
+  return <section className="space-y-3" aria-labelledby="shipment-history-title">
+    <h2 id="shipment-history-title" className="text-lg font-bold text-white">Historial de envíos</h2>
+    <Form action="/admin/envios" prefetch={false} key={href(1)} className="card-base p-4 grid gap-3 sm:grid-cols-2">
+      <label className="text-sm text-slate-200">Buscar envío<input name="q" type="search" className="import-input" defaultValue={filters.query} maxLength={120} placeholder="Número, destino o fecha" /></label>
+      <label className="text-sm text-slate-200">Estado<select className="import-input" name="status" defaultValue={filters.status}>
+        {states.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      <label className="text-sm text-slate-200">Fecha<input name="date" type="date" className="import-input" defaultValue={filters.date} /></label>
+      <label className="text-sm text-slate-200">Destino<input name="destination" type="search" className="import-input" defaultValue={filters.destination} maxLength={120} /></label>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn-primary min-h-12" type="submit">Aplicar filtros</button>
+        <Link href="/admin/envios" className="btn-ghost min-h-12">Limpiar</Link>
       </div>
-      <div className="grid sm:grid-cols-2 gap-3">
-        <label className="text-sm text-slate-300">Por fecha<input className="import-input" type="date" value={date} onChange={event => setDate(event.target.value)} /></label>
-        <label className="text-sm text-slate-300">Por destino<select className="import-input" value={destination} onChange={event => setDestination(event.target.value)}><option value="">Todos los destinos</option>{destinations.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
-      </div>
-      <div className="flex items-center justify-between gap-2"><p role="status" className="text-sm text-slate-400">{filtered.length} de {shipments.length} envíos</p><button className="btn-ghost text-sm px-3" onClick={() => { setStatus('all'); setQuery(''); setDate(''); setDestination(''); }}>Limpiar filtros</button></div>
-    </section>
-    {months.length ? months.map(([month, shipmentsInMonth]) => <section key={month} className="space-y-3">
-      <h2 className="text-sm font-bold uppercase tracking-wider text-fuchsia-200">{new Intl.DateTimeFormat('es-PE', { month: 'long', year: 'numeric', timeZone: 'America/Lima' }).format(new Date(month + '-01T12:00:00Z'))}</h2>
-      {shipmentsInMonth.map(shipment => <ShipmentRow key={shipment.id} shipment={shipment} />)}
-    </section>) : <div className="card-base p-8 text-center"><Truck className="w-10 h-10 mx-auto text-purple-400 mb-3" /><p className="text-slate-300">No hay envíos para estos filtros.</p></div>}
-  </div>;
+    </Form>
+    {shipments ? <>
+      <p className="text-sm text-slate-300" role="status">{count} de {total} envíos · Página {filters.page} de {pages}</p>
+      {shipments.map(shipment => <ShipmentRow key={shipment.id} shipment={shipment} />)}
+      {!shipments.length && <p className="card-base p-4 text-slate-300">No hay envíos en esta página.</p>}
+      {(filters.page > 1 || pages > 1) && <nav aria-label="Páginas del historial" className="flex flex-wrap gap-2">
+        {filters.page > 1 && <Link className="btn-ghost min-h-12" href={href(filters.page - 1)} prefetch={false}>Anterior</Link>}
+        {filters.page < pages && <Link className="btn-ghost min-h-12" href={href(filters.page + 1)} prefetch={false}>Siguiente</Link>}
+      </nav>}
+    </> : <p role="alert" className="card-base p-4 text-amber-200">No se pudo cargar el historial. <Link href={href(filters.page)} className="underline">Reintentar</Link></p>}
+  </section>;
 }

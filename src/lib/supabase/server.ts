@@ -3,6 +3,7 @@
 // ============================================================
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { connection } from 'next/server';
 import type { Database } from '@/types/database';
 
 /**
@@ -10,6 +11,7 @@ import type { Database } from '@/types/database';
  * Gestiona automáticamente las cookies de sesión.
  */
 export async function createClient() {
+  await connection();
   const cookieStore = await cookies();
 
   return createServerClient<Database>(

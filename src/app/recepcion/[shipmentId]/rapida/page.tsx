@@ -7,7 +7,6 @@ import type { Metadata } from 'next';
 import { getShipmentById, getShipmentItems } from '@/features/shipments/actions';
 import { getCurrentUser } from '@/features/auth/actions';
 import QuickReceptionClient from '@/features/reception/components/quick-reception-client';
-import ShipmentBackdrop from '@/components/layout/shipment-backdrop';
 
 interface PageProps {
   params: Promise<{ shipmentId: string }>;
@@ -29,7 +28,8 @@ export default async function RecepcionRapidaPage({ params }: PageProps) {
   await connection();
   const { shipmentId } = await params;
 
-  const [shipment, items, authData] = await Promise.all([
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(shipmentId)) notFound();
+  const [shipment, data, authData] = await Promise.all([
     getShipmentById(shipmentId),
     getShipmentItems(shipmentId),
     getCurrentUser(),
@@ -42,13 +42,11 @@ export default async function RecepcionRapidaPage({ params }: PageProps) {
   const isAdmin = authData?.profile?.role === 'admin';
 
   return (
-    <div className="shipment-scene space-y-4">
-      <ShipmentBackdrop />
-      <QuickReceptionClient
-        shipment={shipment}
-        initialItems={items}
-        isAdmin={isAdmin}
-      />
-    </div>
+    <QuickReceptionClient
+      shipment={shipment}
+      initialItems={data.items}
+      initialIncidents={data.incidentCount}
+      isAdmin={isAdmin}
+    />
   );
 }

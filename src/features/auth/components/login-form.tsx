@@ -50,7 +50,7 @@ export default function LoginForm() {
       </div>
 
       {/* Formulario */}
-      <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+      <form method="post" onSubmit={handleSubmit} className="space-y-5" noValidate>
         {/* Email */}
         <div className="space-y-2">
           <label

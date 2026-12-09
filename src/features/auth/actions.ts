@@ -69,13 +69,14 @@ export async function logoutAction() {
   redirect("/login");
 }
 
+import { cache } from "react";
 import type { Profile } from "@/types";
 import type { User } from "@supabase/supabase-js";
 
-export async function getCurrentUser(): Promise<{
+const readCurrentUser = cache(async (): Promise<{
   user: User;
   profile: Profile | null;
-} | null> {
+} | null> => {
   const supabase = await createClient();
   const {
     data: { user },
@@ -85,7 +86,7 @@ export async function getCurrentUser(): Promise<{
 
   const { data: profile } = (await supabase
     .from("profiles")
-    .select("*")
+    .select("id, full_name, role, created_at")
     .eq("id", user.id)
     .single()) as { data: Profile | null };
 
@@ -98,4 +99,8 @@ export async function getCurrentUser(): Promise<{
     if (e.error || !canEnterAttendance(e.data)) return null;
   }
   return { user, profile: profile ?? null };
+});
+
+export async function getCurrentUser() {
+  return readCurrentUser();
 }

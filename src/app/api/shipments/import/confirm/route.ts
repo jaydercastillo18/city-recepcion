@@ -14,9 +14,9 @@ export async function POST(request: Request) {
       throw new ImportHttpError('Vuelve a revisar la vista previa antes de confirmar.');
     }
     if (preview.errors.length) throw new ImportHttpError('Corrige los errores del archivo antes de importar.');
-    const destination = IMPORT_DESTINATION;
+    const destination = /\.pdf$/i.test(preview.fileName) ? preview.detectedDestination : IMPORT_DESTINATION;
     const date = String(form.get('shipmentDate') ?? '');
-    const number = suggestShipmentNumber(destination, date);
+    const number = suggestShipmentNumber(destination ?? '', date);
     const requestId = String(form.get('requestId') ?? '');
     if (!destination || destination.length > 120 || !validShipmentDate(date) || !number || number.length > 120
       || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId)) {
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     if (error) {
       const missing = error.code === 'PGRST202' || error.code === '42883';
       throw new ImportHttpError(missing ? 'La importación aún no está habilitada. Aplica la migración import_shipments_excel en Supabase.' : error.message,
-        missing ? 503 : error.code === '42501' ? 403 : 400);
+        missing ? 503 : error.code === '42501' ? 403 : error.code === '23505' ? 409 : 400);
     }
     const result = data as unknown as ImportResult;
     if (!result?.shipment_id) throw new ImportHttpError('No se pudo confirmar el resultado. Reintenta con la misma vista previa.', 500);

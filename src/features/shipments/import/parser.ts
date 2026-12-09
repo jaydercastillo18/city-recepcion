@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { createHash } from 'node:crypto';
 import { normalizeHeader, parseShipmentDate, validShipmentDate } from './format';
+import { boxUnits, parseBoxQuantity } from '@/lib/reception';
 import { normalizeCode } from '@/lib/search/normalize';
 import type { ImportItem, ImportPreview, ImportWarning, PreviewRow } from './types';
 
@@ -11,7 +12,7 @@ const MAX_SHEET_ROWS = MAX_IMPORT_ROWS + 100;
 const MAX_COLUMNS = 100;
 const MAX_BOXES = 2147483647;
 
-const aliases: Record<keyof ImportItem, string[]> = {
+export const aliases: Record<keyof ImportItem, string[]> = {
   supplier: ['PROVEEDOR MARCA', 'PROVEEDOR', 'MARCA', 'PROVEEDOR O MARCA'],
   code_original: ['CODIGO', 'COD', 'CODIGO PRODUCTO', 'CODIGO DE PRODUCTO', 'CODIGO ORIGINAL'],
   product_name: ['PRODUCTO', 'NOMBRE PRODUCTO', 'NOMBRE DEL PRODUCTO', 'DESCRIPCION', 'DESCRIPCION DEL PRODUCTO'],
@@ -64,11 +65,8 @@ function findHeader(sheet: XLSX.WorkSheet): Header | null {
 }
 
 function readQuantity(cell?: XLSX.CellObject): number | null {
-  if (!cell || cell.t === 'e' || cell.v === undefined || cell.v === null || cell.v === '') return null;
-  if (typeof cell.v === 'string' && !/^\d+$/.test(cell.v.trim())) return null;
-  if (typeof cell.v !== 'number' && typeof cell.v !== 'string') return null;
-  const quantity = Number(cell.v);
-  return Number.isSafeInteger(quantity) && quantity >= 0 && quantity <= MAX_BOXES ? quantity : null;
+  if (!cell || cell.t === 'e' || (typeof cell.v !== 'number' && typeof cell.v !== 'string')) return null;
+  return parseBoxQuantity(String(cell.v));
 }
 
 export function parseShipmentFile(bytes: Uint8Array, fileName: string, selectedSheet?: string): ImportPreview {
@@ -81,9 +79,20 @@ export function parseShipmentFile(bytes: Uint8Array, fileName: string, selectedS
   if (extension === 'csv' && (isZip || isOle || Buffer.from(bytes.subarray(0, 4)).toString() === '%PDF')) throw new Error('El archivo no contiene CSV válido.');
   let workbook: XLSX.WorkBook;
   try {
-    workbook = XLSX.read(bytes, { type: 'array', raw: true, cellText: true, cellDates: false,
-      cellFormula: true, sheetRows: MAX_SHEET_ROWS + 1 });
+    const options = { raw: true, cellText: true, cellDates: false, cellFormula: true, sheetRows: MAX_SHEET_ROWS + 1 };
+    let csv: string | undefined;
+    if (extension === 'csv') {
+      try { csv = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+      catch { csv = undefined; } // Use the legacy encoding support in SheetJS.
+    }
+    workbook = csv === undefined
+      ? XLSX.read(bytes, { ...options, type: 'array' })
+      : XLSX.read(csv, { ...options, type: 'string' });
   } catch { throw new Error('No se pudo leer el archivo. Revisa que sea válido y no tenga contraseña.'); }
+  return parseShipmentWorkbook(workbook, bytes, fileName, selectedSheet);
+}
+
+export function parseShipmentWorkbook(workbook: XLSX.WorkBook, bytes: Uint8Array, fileName: string, selectedSheet?: string): ImportPreview {
   if (workbook.SheetNames.length > 20) throw new Error('El archivo supera el límite de 20 hojas.');
   const sheets = workbook.SheetNames.map(name => ({ name, importable: Boolean(findHeader(workbook.Sheets[name])) }));
   const sheetName = selectedSheet || sheets.find(sheet => sheet.importable)?.name;
@@ -112,7 +121,8 @@ export function parseShipmentFile(bytes: Uint8Array, fileName: string, selectedS
   if (header.names.some(name => ignoredHeaders.has(normalizeHeader(name)))) warn('ignored_columns', 'Distribuidas, pendientes, recibidas y NO LLEGÓ se omiten. La nueva recepción comienza en 0.');
 
   const dates = new Set<string>();
-  let detectedDestination: string | null = null;
+  const destinations = new Set<string>();
+  let declaredTotal: number | null = null;
   for (let row = range.s.r; row < header.row; row++) {
     const cells = Array.from({ length: range.e.c + 1 }, (_, c) => cellAt(sheet, row, c));
     const values = cells.map(text);
@@ -135,7 +145,7 @@ export function parseShipmentFile(bytes: Uint8Array, fileName: string, selectedS
     values.forEach((value, column) => {
       if (/^(DESTINO|SUCURSAL)(\s|:|$)/.test(normalizeHeader(value))) {
         const destination = value.replace(/^\s*(destino|sucursal)\s*:?\s*/i, '').trim() || values.slice(column + 1).find(v => v.trim())?.trim();
-        if (destination) detectedDestination = destination;
+        if (destination) destinations.add(destination);
       }
     });
   }
@@ -164,6 +174,13 @@ export function parseShipmentFile(bytes: Uint8Array, fileName: string, selectedS
     if ((!code.trim() && /^(SUBTOTAL|TOTAL|TOTALES)(\s|$)/.test(normalizeHeader(product || supplier)))
       || ((!code.trim() || summaryLabels.has(codeLabel)) && (!product.trim() || summaryLabels.has(productLabel))
         && rowLabels.some(label => summaryLabels.has(label)))) {
+      const label = normalizeHeader(product || supplier || code);
+      if (/^TOTAL(?: CAJAS| GENERAL| CAJAS ENVIADAS)?$/.test(label) && quantityCell) {
+        const value = readQuantity(quantityCell);
+        if (value === null || (declaredTotal !== null && declaredTotal !== value)) {
+          if (/\.pdf$/i.test(fileName)) errors.push('El PDF contiene totales declarados inválidos o incompatibles.');
+        } else declaredTotal = value;
+      }
       warn('summary', 'Fila resumen omitida.', row + 1);
       continue;
     }
@@ -175,12 +192,13 @@ export function parseShipmentFile(bytes: Uint8Array, fileName: string, selectedS
     const quantity = readQuantity(quantityCell);
     const previewRow: PreviewRow = { supplier, code_original: code, product_name: product, expected_boxes: quantity ?? 0,
       sourceRows: [row + 1], validation: 'ready', messages: [] };
+    if (!product.trim()) warn('missing_name', 'Hay filas sin descripción. Revisa los productos enviados antes de confirmar.', row + 1);
     if (quantity === 0) {
       warn('zero', 'Filas con CAJAS ENVIADAS = 0 omitidas.', row + 1);
       previewRow.validation = 'omitted'; previewRow.messages.push('No se importa: 0 cajas'); rejected.push(previewRow); continue;
     }
-    if (quantity === null) previewRow.messages.push('CAJAS ENVIADAS debe ser un entero válido mayor que 0');
-    if (!product.trim()) { previewRow.messages.push('Producto sin nombre'); warn('missing_name', 'Productos sin nombre: corrige el archivo antes de confirmar.', row + 1); }
+    if (quantity === null) previewRow.messages.push('CAJAS ENVIADAS debe ser una cantidad válida con hasta dos decimales');
+    if (!product.trim()) previewRow.messages.push('Producto sin nombre');
     if (code.length > 120 || supplier.length > 200 || product.length > 500) previewRow.messages.push('Texto demasiado largo (código 120, proveedor 200, producto 500 caracteres)');
     if (previewRow.messages.length) {
       previewRow.validation = 'error'; rejected.push(previewRow);
@@ -193,7 +211,7 @@ export function parseShipmentFile(bytes: Uint8Array, fileName: string, selectedS
     const key = JSON.stringify([supplier, code, product]);
     const existing = groups.get(key);
     if (existing) {
-      existing.expected_boxes += quantity!;
+      existing.expected_boxes = (boxUnits(existing.expected_boxes) + boxUnits(quantity!)) / 100;
       existing.sourceRows.push(row + 1);
       existing.validation = 'warning';
       if (!existing.messages.includes('Filas idénticas agrupadas')) existing.messages.push('Filas idénticas agrupadas');
@@ -214,15 +232,21 @@ export function parseShipmentFile(bytes: Uint8Array, fileName: string, selectedS
     for (const row of duplicates) { row.validation = 'warning'; row.messages.push('Código compartido: producto separado'); }
   }
   const items: ImportItem[] = readyRows.map(({ supplier, code_original, product_name, expected_boxes }) => ({ supplier, code_original, product_name, expected_boxes }));
-  const totalBoxes = items.reduce((sum, item) => sum + item.expected_boxes, 0);
+  const totalBoxes = items.reduce((sum, item) => sum + boxUnits(item.expected_boxes), 0) / 100;
   if (!items.length) errors.push('No hay productos con cajas enviadas mayores que 0.');
   if (items.length > MAX_IMPORT_PRODUCTS) errors.push('Se permiten como máximo 5000 productos por envío.');
-  if (!Number.isSafeInteger(totalBoxes) || totalBoxes > MAX_BOXES) errors.push('El total de cajas supera el límite del sistema.');
+  if (!Number.isSafeInteger(boxUnits(totalBoxes)) || totalBoxes > MAX_BOXES) errors.push('El total de cajas supera el límite del sistema.');
+  if (/\.pdf$/i.test(fileName)) {
+    if (destinations.size === 0) errors.push('El PDF debe identificar el destino antes de la tabla.');
+    if (dates.size > 1 || destinations.size > 1) errors.push('El PDF contiene fechas o destinos incompatibles.');
+    if (declaredTotal !== null && declaredTotal !== totalBoxes) errors.push(`El PDF declara ${declaredTotal} cajas y el detalle suma ${totalBoxes}.`);
+    if (declaredTotal === null) warn('total', 'El PDF no declara un total legible. Revisa la suma del detalle antes de confirmar.');
+  }
   const fileHash = createHash('sha256').update(bytes).digest('hex');
   const fingerprint = createHash('sha256').update(JSON.stringify({ fileHash, sheetName, items })).digest('hex');
   return { fileName, fileHash, fingerprint, sheetName, sheets, headerRow: header.row + 1,
     columns: Object.entries(header.columns).map(([field, column]) => ({ field, header: header.names[column!] })),
-    detectedDate: dates.size === 1 ? [...dates][0] : null, detectedDestination, rowsDetected,
+    detectedDate: dates.size === 1 ? [...dates][0] : null, detectedDestination: destinations.size === 1 ? [...destinations][0] : null, rowsDetected,
     productCount: items.length, totalBoxes, warnings: [...warnings.values()], errors,
     rows: [...readyRows, ...rejected].sort((a, b) => a.sourceRows[0] - b.sourceRows[0]), items };
 }

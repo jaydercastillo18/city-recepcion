@@ -21,7 +21,9 @@ import {
   X,
   Check,
 } from 'lucide-react';
-import { registerBoxReception, createIncidentAction } from '@/features/reception/actions';
+import { createIncidentAction } from '@/features/reception/actions';
+import { boxDifference, parseBoxQuantity } from '@/lib/reception';
+import { useReceptionWrite } from '../hooks/use-reception-write';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import type { ShipmentItem, ItemStatus } from '@/types';
@@ -29,6 +31,8 @@ import type { ShipmentItem, ItemStatus } from '@/types';
 interface ItemCardProps {
   item: ShipmentItem;
   shipmentId: string;
+  isAdmin?: boolean;
+  isReceiving?: boolean;
   onUpdate: (updatedItem: Partial<ShipmentItem> & { id: string }) => void;
 }
 
@@ -58,7 +62,8 @@ const statusConfig: Record<
   },
 };
 
-export default function ItemCard({ item, shipmentId, onUpdate }: ItemCardProps) {
+export default function ItemCard({ item, shipmentId, isAdmin, isReceiving, onUpdate }: ItemCardProps) {
+  const write = useReceptionWrite();
   const [isPending, startTransition] = useTransition();
   const [showManual, setShowManual] = useState(false);
   const [manualQty, setManualQty] = useState(item.received_boxes.toString());
@@ -67,100 +72,47 @@ export default function ItemCard({ item, shipmentId, onUpdate }: ItemCardProps) 
 
   const status = (item.status as ItemStatus) ?? 'pending';
   const config = statusConfig[status];
-  const diff = item.received_boxes - item.expected_boxes;
-  const canReceiveAll = item.received_boxes < item.expected_boxes;
-  const canDecrease = item.received_boxes > 0;
-  const isDisabled = isPending;
+  const diff = boxDifference(item.received_boxes, item.expected_boxes);
+  const canReceiveAll = diff < 0;
+  const canDecrease = item.received_boxes >= 0.5;
+  const isDisabled = isPending || write.pending || write.unconfirmed || !isReceiving;
 
-  // Registrar acción (+1, -1, corrección o directo)
   async function executeReception(
-    action: 'receive' | 'correction' | 'reset',
-    quantity: number,
-    notes?: string
+    action: 'receive' | 'receive_all' | 'correction' | 'reset' | 'resolve',
+    quantity = 0,
+    notes?: string,
+    allowExcess = false,
   ) {
-    startTransition(async () => {
-      const result = await registerBoxReception(
-        item.id,
-        action,
-        quantity,
-        shipmentId,
-        notes
-      );
-
-      if (result.success) {
-        onUpdate({
-          id: item.id,
-          received_boxes: result.new_quantity!,
-          status: result.status!,
-        });
-
-        if (result.status === 'complete') {
-          toast({
-            title: '✅ Producto completo',
-            description: `${item.code_original} — ${result.new_quantity} de ${item.expected_boxes} cajas`,
-            variant: 'success',
-          });
-        } else if (result.status === 'excess') {
-          toast({
-            title: '🚨 Exceso registrado',
-            description: `${item.code_original}: ${result.new_quantity} cajas (esperadas: ${item.expected_boxes})`,
-            variant: 'destructive',
-          });
-        } else {
-          toast({
-            title: 'Cajas actualizadas',
-            description: `${item.code_original}: ${result.new_quantity} de ${item.expected_boxes}`,
-            variant: 'default',
-          });
-        }
-      } else {
-        toast({
-          title: 'Error al registrar',
-          description: result.error ?? 'Error desconocido',
-          variant: 'destructive',
-        });
-      }
+    const operation = action === 'resolve' ? write.resolve() : write.submit({
+      itemId: item.id, shipmentId, action, quantity, notes, allowExcess,
+      expectedReceived: action === 'correction' || action === 'reset' ? item.received_boxes : undefined,
+    });
+    if (!operation) return;
+    const result = await operation;
+    if (result.new_quantity !== undefined && result.status) {
+      onUpdate({ id: item.id, received_boxes: result.new_quantity, status: result.status, updated_at: result.updated_at });
+    }
+    toast({
+      title: result.success ? 'Cajas actualizadas' : 'No se confirmó el movimiento',
+      description: result.success ? `${item.code_original} · ${result.new_quantity} de ${item.expected_boxes}` : result.error,
+      variant: result.success ? 'success' : 'destructive',
     });
   }
 
-  // Delta +1 / -1
   async function handleDelta(delta: number) {
-    if (delta > 0 && item.received_boxes + delta > item.expected_boxes) {
-      const confirmed = window.confirm(
-        `⚠️ Vas a registrar ${item.received_boxes + delta} cajas para "${item.product_name}".\n` +
-          `Lo esperado es ${item.expected_boxes}.\n\n¿Confirmas el exceso?`
-      );
-      if (!confirmed) return;
-    }
-    await executeReception('receive', delta);
+    const exceeds = delta > 0 && delta > -diff;
+    if (exceeds && !window.confirm(`Quedan ${Math.max(0, -diff)} cajas pendientes. ¿Confirmas registrar ${delta} cajas?`)) return;
+    await executeReception('receive', delta, undefined, exceeds);
   }
 
-  // Recibir Todo (1 click para completar lo esperado)
-  async function handleReceiveAll() {
-    await executeReception('correction', item.expected_boxes, 'Recibido completo en un click');
-  }
-
-  // Guardar cantidad manual
   async function handleSaveManual() {
-    const parsed = parseInt(manualQty, 10);
-    if (isNaN(parsed) || parsed < 0) {
-      toast({
-        title: 'Cantidad inválida',
-        description: 'Ingresa un número entero mayor o igual a 0',
-        variant: 'destructive',
-      });
+    const parsed = parseBoxQuantity(manualQty);
+    if (parsed === null) {
+      toast({ title: 'Cantidad inválida', description: 'Ingresa una cantidad no negativa con hasta dos decimales.', variant: 'destructive' });
       return;
     }
-
-    if (parsed > item.expected_boxes) {
-      const confirmed = window.confirm(
-        `⚠️ Vas a registrar ${parsed} cajas para "${item.product_name}".\n` +
-          `Lo esperado es ${item.expected_boxes}.\n\n¿Confirmas el exceso?`
-      );
-      if (!confirmed) return;
-    }
-
-    await executeReception('correction', parsed);
+    if (parsed > item.expected_boxes && !window.confirm('¿Confirmas registrar la corrección con excedente?')) return;
+    await executeReception('correction', parsed, 'Corrección manual');
     setShowManual(false);
   }
 
@@ -315,7 +267,7 @@ export default function ItemCard({ item, shipmentId, onUpdate }: ItemCardProps) 
       <div className="flex items-center gap-3 mb-3" role="group" aria-label="Controles de recepción">
         <button
           id={`btn-decrease-${item.id}`}
-          onClick={() => handleDelta(-1)}
+          onClick={() => handleDelta(item.received_boxes >= 1 ? -1 : -0.5)}
           disabled={isDisabled || !canDecrease}
           className={cn(
             'flex-shrink-0 w-14 h-14 rounded-xl flex items-center justify-center',
@@ -324,14 +276,14 @@ export default function ItemCard({ item, shipmentId, onUpdate }: ItemCardProps) 
             'bg-slate-800 border border-slate-700 hover:bg-slate-700 hover:border-slate-600',
             'text-slate-200'
           )}
-          aria-label="Reducir 1 caja"
-          title="Restar 1 caja"
+          aria-label={item.received_boxes >= 1 ? "Reducir 1 caja" : "Reducir media caja"}
+          title="Reducir cantidad"
         >
           <Minus className="w-6 h-6" aria-hidden="true" />
         </button>
 
         <div className="flex-1 text-center py-2 bg-slate-900/60 rounded-xl border border-slate-800">
-          {isPending ? (
+          {(isPending || write.pending) ? (
             <Loader2
               className="w-6 h-6 animate-spin text-blue-400 mx-auto"
               aria-label="Procesando..."
@@ -371,23 +323,29 @@ export default function ItemCard({ item, shipmentId, onUpdate }: ItemCardProps) 
         </button>
       </div>
 
+      {isReceiving && <div className="grid grid-cols-2 gap-2 mb-3">
+        {[0.5, 2].map(amount => <button key={amount} type="button" className="btn-success min-h-11" disabled={isDisabled}
+          onClick={() => void handleDelta(amount)}>+{amount}</button>)}
+      </div>}
+      {write.unconfirmed && <button className="btn-primary min-h-11 mb-2" disabled={write.pending}
+        onClick={() => void executeReception('resolve')}>Resolver el mismo movimiento</button>}
       {/* Botones de acción rápida secundaria */}
       <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
         {canReceiveAll ? (
           <button
             type="button"
-            onClick={handleReceiveAll}
+            onClick={() => void executeReception('receive_all', 0, 'Recibir todo')}
             disabled={isDisabled}
             className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/80 border border-emerald-700/60 text-emerald-300 text-xs font-semibold transition-colors disabled:opacity-50"
             title="Registrar todas las cajas faltantes en 1 toque"
           >
             <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Recibir Todo ({item.expected_boxes})</span>
+            <span>Recibir todo ({-diff})</span>
           </button>
-        ) : (
+        ) : isAdmin && isReceiving && (
           <button
             type="button"
-            onClick={() => executeReception('reset', 0, 'Reseteado a 0')}
+            onClick={() => { if (window.confirm('¿Confirmas corregir el producto a cero?')) void executeReception('reset', 0, 'Corrección a cero'); }}
             disabled={isDisabled || item.received_boxes === 0}
             className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 text-xs font-medium transition-colors disabled:opacity-30"
             title="Poner en 0 (Admin)"
@@ -397,7 +355,7 @@ export default function ItemCard({ item, shipmentId, onUpdate }: ItemCardProps) 
         )}
 
         <div className="flex gap-1.5 justify-end">
-          <button
+          {isAdmin && isReceiving && <button
             type="button"
             onClick={() => {
               setManualQty(item.received_boxes.toString());
@@ -415,7 +373,7 @@ export default function ItemCard({ item, shipmentId, onUpdate }: ItemCardProps) 
           >
             <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Manual</span>
-          </button>
+          </button>}
 
           <button
             type="button"
@@ -457,8 +415,9 @@ export default function ItemCard({ item, shipmentId, onUpdate }: ItemCardProps) 
           </div>
           <div className="flex gap-2">
             <input
-              type="number"
-              min="0"
+              type="text"
+              aria-label="Cantidad recibida"
+              inputMode="decimal"
               value={manualQty}
               onChange={(e) => setManualQty(e.target.value)}
               className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-white font-mono text-base focus:outline-none focus:border-blue-500"

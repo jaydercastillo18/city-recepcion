@@ -41,12 +41,12 @@ export function searchItems(
     let score = 0;
 
     // 1. Coincidencia exacta de código
-    if (item.code_normalized === normalizedQuery) {
+    if (normalizedQuery && item.code_normalized === normalizedQuery) {
       matchType = 'exact_code';
       score = 100;
     }
     // 2. Coincidencia parcial de código
-    else if (item.code_normalized.includes(normalizedQuery)) {
+    else if (normalizedQuery && item.code_normalized.includes(normalizedQuery)) {
       matchType = 'partial_code';
       score = 80;
     }

@@ -2,76 +2,73 @@
 // ============================================================
 // CITY RECEPCIÓN - Server Actions para Envíos
 // ============================================================
+import { cache } from 'react';
+import { indexIncidents, receptionStats } from '@/lib/reception';
 import { createClient } from '@/lib/supabase/server';
 import { readAllRows } from '@/lib/supabase/read-all-rows';
 import { revalidatePath } from 'next/cache';
-import type { Shipment, ShipmentStatus, CreateShipmentInput, ShipmentItem, Incident } from '@/types';
+import type { Shipment, ShipmentStatus, CreateShipmentInput, ShipmentItem, ShipmentWithQuantities } from '@/types';
 
 /**
  * Obtiene todos los envíos activos (receiving) para la pantalla de recepción.
  */
-export async function getActiveShipments(): Promise<Shipment[]> {
+export async function getActiveShipments(): Promise<ShipmentWithQuantities[] | null> {
   const supabase = await createClient();
-
   const { data, error } = await readAllRows((from, to) => supabase
     .from('shipments')
-    .select('*')
+    .select(shipmentColumns)
     .in('status', ['receiving', 'draft'])
-    .order('shipment_date', { ascending: true }).order('id').range(from, to));
-
-  if (error) {
-    console.error('[getActiveShipments]', error);
-    return [];
-  }
-
-  return (data ?? []) as Shipment[];
+    .order('status', { ascending: false }).order('shipment_date', { ascending: false }).order('id').range(from, to));
+  if (error) return null;
+  return withQuantities(supabase, (data ?? []) as Shipment[]);
 }
 
-/**
- * Obtiene un envío por ID con validación de acceso.
- */
-export async function getShipmentById(id: string): Promise<Shipment | null> {
+const shipmentColumns = 'id, shipment_number, destination, shipment_date, status, total_expected_boxes, total_received_boxes, created_by, created_at, updated_at, source_file_name, finalized_with_shortage, missing_boxes_at_finalization';
+const itemColumns = 'id, shipment_id, supplier, code_original, code_normalized, product_name, expected_boxes, received_boxes, status, created_at, updated_at';
+
+async function withQuantities(supabase: Awaited<ReturnType<typeof createClient>>, shipments: Shipment[]) {
+  const batches = [];
+  for (let index = 0; index < shipments.length; index += 100) {
+    batches.push(supabase.rpc('shipment_quantities', { p_ids: shipments.slice(index, index + 100).map(s => s.id) }));
+  }
+  const metrics = await Promise.all(batches);
+  if (metrics.some(result => result.error)) return null;
+  const byId = new Map(metrics.flatMap(result => result.data ?? []).map(row => [row.shipment_id, row]));
+  return shipments.map(shipment => {
+    const counts = byId.get(shipment.id);
+    return { ...shipment, valid_boxes: counts?.valid_boxes ?? 0, missing_boxes: counts?.missing_boxes ?? 0, excess_boxes: counts?.excess_boxes ?? 0 };
+  });
+}
+
+const readShipmentById = cache(async (id: string): Promise<Shipment | null> => {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return null;
   const supabase = await createClient();
+  const { data, error } = await supabase.from('shipments').select(shipmentColumns).eq('id', id).maybeSingle();
+  if (error) throw new Error('No se pudo consultar el envío.');
+  return data as Shipment | null;
+});
 
-  const { data, error } = await supabase
-    .from('shipments')
-    .select('*')
-    .eq('id', id)
-    .single();
-
-  if (error || !data) {
-    return null;
-  }
-
-  return data as Shipment;
+export async function getShipmentById(id: string) {
+  return readShipmentById(id);
 }
 
-/**
- * Obtiene todos los items de un envío para búsqueda client-side.
- * La carga se hace una sola vez y el filtrado ocurre en el cliente.
- */
 export async function getShipmentItems(shipmentId: string) {
   const supabase = await createClient();
-
-  const { data, error } = await readAllRows((from, to) => supabase
-    .from('shipment_items')
-    .select('*')
-    .eq('shipment_id', shipmentId)
-    .order('code_original', { ascending: true }).order('id').range(from, to));
-
-  if (error) {
-    console.error('[getShipmentItems]', error);
-    throw new Error('No se pudieron cargar todos los productos del envío.');
-  }
-
-  const { data: incidents, error: incidentError } = await readAllRows((from, to) => supabase.from('incidents')
-    .select('*').eq('shipment_id', shipmentId).order('created_at').order('id').range(from, to));
-  if (incidentError) throw new Error('No se pudieron cargar las observaciones del envío.');
-  return ((data ?? []) as ShipmentItem[]).map(item => ({
-    ...item,
-    observations: ((incidents ?? []) as Incident[])
-      .filter(incident => incident.shipment_item_id === item.id).map(incident => incident.description),
-  }));
+  const [items, incidents] = await Promise.all([
+    readAllRows((from, to) => supabase.from('shipment_items').select(itemColumns)
+      .eq('shipment_id', shipmentId).order('code_original').order('id').range(from, to)),
+    readAllRows((from, to) => supabase.from('incidents').select('shipment_item_id, description')
+      .eq('shipment_id', shipmentId).order('created_at').order('id').range(from, to)),
+  ]);
+  if (items.error) throw new Error('No se pudieron cargar todos los productos del envío.');
+  if (incidents.error) throw new Error('No se pudieron cargar las observaciones del envío.');
+  const observations = indexIncidents(incidents.data ?? []);
+  return {
+    items: ((items.data ?? []) as ShipmentItem[]).map(item => ({
+      ...item, observations: observations.get(item.id)?.map(incident => incident.description) ?? [],
+    })),
+    incidentCount: incidents.data?.length ?? 0,
+  };
 }
 
 /**
@@ -131,24 +128,23 @@ export async function updateShipmentStatus(
   return {};
 }
 
-/**
- * Obtiene todos los envíos para el panel admin.
- */
-export async function getAllShipments(): Promise<Shipment[]> {
+export async function getShipmentHistory(filters: { page: number; query: string; status: string; date: string; destination: string }) {
   const supabase = await createClient();
-
-  const { data, error } = await readAllRows((from, to) => supabase
-    .from('shipments')
-    .select('*')
-    .order('shipment_date', { ascending: false })
-    .order('created_at', { ascending: false }).order('id').range(from, to));
-
-  if (error) {
-    console.error('[getAllShipments]', error);
-    return [];
-  }
-
-  return (data ?? []) as Shipment[];
+  const [history, active] = await Promise.all([
+    supabase.rpc('shipment_history_page', {
+      p_page: filters.page, p_query: filters.query, p_status: filters.status,
+      p_date: filters.date || undefined, p_destination: filters.destination,
+    }),
+    supabase.from('shipments').select(shipmentColumns).eq('status', 'receiving')
+      .order('shipment_date', { ascending: false }).order('created_at', { ascending: false }).order('id').limit(1),
+  ]);
+  const featured = active.error ? null : await withQuantities(supabase, (active.data ?? []) as Shipment[]);
+  const page = history.error ? null : history.data as unknown as {
+    shipments: ShipmentWithQuantities[];
+    count: number;
+    stats: { totalExpected: number; totalReceived: number; receiving: number; completed: number; total: number };
+  };
+  return { page, featured };
 }
 
 export interface FinalizeSummary {
@@ -188,51 +184,21 @@ export async function getShipmentFinalizeSummary(
     return { error: 'Error al consultar productos del envío' };
   }
 
-  interface ShipmentItemSummary {
-    expected_boxes: number;
-    received_boxes: number;
-    status: string;
-  }
-
-  const items = (itemsRes.data ?? []) as ShipmentItemSummary[];
-  let expectedBoxes = 0;
-  let receivedBoxes = 0;
-  let missingBoxes = 0;
-  let extraBoxes = 0;
-  let pendingCount = 0;
-  let partialCount = 0;
-  let completeCount = 0;
-  let excessCount = 0;
-
-  for (const item of items) {
-    expectedBoxes += item.expected_boxes;
-    receivedBoxes += item.received_boxes;
-    if (item.received_boxes < item.expected_boxes) {
-      missingBoxes += item.expected_boxes - item.received_boxes;
-    } else if (item.received_boxes > item.expected_boxes) {
-      extraBoxes += item.received_boxes - item.expected_boxes;
-    }
-
-    if (item.status === 'pending') pendingCount++;
-    else if (item.status === 'partial') partialCount++;
-    else if (item.status === 'complete') completeCount++;
-    else if (item.status === 'excess') excessCount++;
-  }
-
-  const canFinalize = items.length > 0;
+  const totals = receptionStats(itemsRes.data);
+  const canFinalize = totals.item_count > 0;
 
   return {
     summary: {
-      expectedBoxes,
-      receivedBoxes,
-      missingBoxes,
-      extraBoxes,
-      pendingCount,
-      partialCount,
-      completeCount,
-      excessCount,
+      expectedBoxes: totals.total_expected,
+      receivedBoxes: totals.total_received,
+      missingBoxes: totals.boxes_missing,
+      extraBoxes: totals.boxes_excess,
+      pendingCount: totals.total_pending,
+      partialCount: totals.total_partial,
+      completeCount: totals.total_complete,
+      excessCount: totals.total_excess,
       incidentsCount: incidentsRes.count ?? 0,
-      itemsCount: items.length,
+      itemsCount: totals.item_count,
       canFinalize,
     },
   };

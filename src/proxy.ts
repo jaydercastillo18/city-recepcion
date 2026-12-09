@@ -12,7 +12,7 @@ const PROTECTED_ROUTES = ["/recepcion", "/admin", "/asistencia"];
 // Rutas solo para admin
 const ADMIN_ROUTES = ["/admin"];
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({
     request,
   });
@@ -58,29 +58,27 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(redirectUrl);
   }
 
-  if (user && (isProtected || pathname === "/login")) {
-    const p = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-    if (p.data?.role === "employee") {
-      const e = await supabase
-        .from("employees")
-        .select("active")
-        .eq("profile_id", user.id)
-        .maybeSingle();
-      if (e.error || !canEnterAttendance(e.data)) {
-        if (pathname === "/login") return supabaseResponse;
-        const url = request.nextUrl.clone();
-        url.pathname = "/login";
-        url.search = "";
-        const response = NextResponse.redirect(url);
-        supabaseResponse.cookies
-          .getAll()
-          .forEach((c) => response.cookies.set(c));
-        return response;
-      }
+  const profile = user && (isProtected || pathname === "/login")
+    ? await supabase.from("profiles").select("role").eq("id", user.id).single()
+    : null;
+  const role = profile?.data?.role;
+
+  if (user && role === "employee") {
+    const e = await supabase
+      .from("employees")
+      .select("active")
+      .eq("profile_id", user.id)
+      .maybeSingle();
+    if (e.error || !canEnterAttendance(e.data)) {
+      if (pathname === "/login") return supabaseResponse;
+      const url = request.nextUrl.clone();
+      url.pathname = "/login";
+      url.search = "";
+      const response = NextResponse.redirect(url);
+      supabaseResponse.cookies
+        .getAll()
+        .forEach((c) => response.cookies.set(c));
+      return response;
     }
   }
 
@@ -91,41 +89,15 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(redirectUrl);
   }
 
-  // Verificar rol para rutas admin
-  if (isAdminRoute && user) {
-    const { data: profile } = (await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single()) as { data: { role: string } | null };
-
-    if (profile?.role !== "admin") {
-      const redirectUrl = request.nextUrl.clone();
-      redirectUrl.pathname =
-        profile?.role === "employee" ? "/asistencia" : "/recepcion";
-      return NextResponse.redirect(redirectUrl);
-    }
-  }
-
-  if (
-    user &&
-    (pathname.startsWith("/recepcion") || pathname.startsWith("/asistencia"))
-  ) {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-    if (
-      (pathname.startsWith("/recepcion") && profile?.role === "employee") ||
-      (pathname.startsWith("/asistencia") && profile?.role === "warehouse")
-    ) {
-      const url = request.nextUrl.clone();
-      url.pathname =
-        profile?.role === "employee" ? "/asistencia" : "/recepcion";
-      url.search = "";
-      return NextResponse.redirect(url);
-    }
+  if (user && ((isAdminRoute && role !== "admin")
+    || (pathname.startsWith("/recepcion") && role === "employee")
+    || (pathname.startsWith("/asistencia") && role === "warehouse"))) {
+    const url = request.nextUrl.clone();
+    url.pathname = role === "employee" ? "/asistencia" : "/recepcion";
+    url.search = "";
+    const response = NextResponse.redirect(url);
+    supabaseResponse.cookies.getAll().forEach(cookie => response.cookies.set(cookie));
+    return response;
   }
   return supabaseResponse;
 }

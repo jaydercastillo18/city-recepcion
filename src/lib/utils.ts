@@ -31,12 +31,12 @@ export function formatDate(isoDate: string, style: 'short' | 'long' = 'short'): 
 }
 
 /**
- * Calcula el porcentaje de avance con 1 decimal
+ * Calcula el avance sin redondear antes de mostrarlo
  * @example calcProgress(286, 490) → "58.4"
  */
 export function calcProgress(received: number, expected: number): number {
   if (expected === 0) return 0;
-  return Math.min(Math.round((received / expected) * 1000) / 10, 100);
+  return Math.min(Math.max((received / expected) * 100, 0), 100);
 }
 
 /**
@@ -44,7 +44,7 @@ export function calcProgress(received: number, expected: number): number {
  * @example formatPercent(58.4) → "58.4%"
  */
 export function formatPercent(value: number): string {
-  return `${value.toFixed(1)}%`;
+  return `${value < 100 && value >= 99.95 ? "99.9" : value.toFixed(1)}%`;
 }
 
 /**

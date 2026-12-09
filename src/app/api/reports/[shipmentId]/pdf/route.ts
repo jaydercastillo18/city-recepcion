@@ -4,7 +4,6 @@
 // ============================================================
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchReportData } from '@/lib/reports/fetch-report-data';
-import { generateShipmentPdf } from '@/lib/reports/pdf-generator';
 
 export async function GET(
   request: NextRequest,
@@ -22,6 +21,7 @@ export async function GET(
     }
 
     const { shipment } = reportResult.data;
+    const { generateShipmentPdf } = await import('@/lib/reports/pdf-generator');
     const pdfBytes = generateShipmentPdf(reportResult.data);
 
     // Sanitizar nombre de archivo

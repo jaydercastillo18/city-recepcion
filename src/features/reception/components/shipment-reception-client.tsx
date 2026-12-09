@@ -3,11 +3,12 @@
 // CITY RECEPCIÓN - Cliente principal de recepción de envío
 // Maneja búsqueda, filtros y lista de items
 // ============================================================
-import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import { useState, useMemo, useRef, useDeferredValue } from 'react';
 import { Search, X, Zap } from 'lucide-react';
 import { searchItems } from '@/lib/search/search';
 import ItemCard from './item-card';
 import CameraScanner from './camera-scanner';
+import { useReceptionItems } from '../hooks/use-reception-items';
 import ShipmentHeader from './shipment-header';
 import { receptionStats } from '@/lib/reception';
 import type { Shipment, ShipmentItem, SearchFilter, ItemStatus } from '@/types';
@@ -17,6 +18,7 @@ import Link from 'next/link';
 interface ShipmentReceptionClientProps {
   shipment: Shipment;
   initialItems: ShipmentItem[];
+  initialIncidents: number;
   isAdmin?: boolean;
 }
 
@@ -29,43 +31,21 @@ const FILTERS: { value: SearchFilter; label: string }[] = [
   { value: 'excess', label: 'Excesos' },
 ];
 
-const DEBOUNCE_MS = 150; // 150ms debounce - rápido para almacén
-
 export default function ShipmentReceptionClient({
   shipment,
   initialItems,
+  initialIncidents,
   isAdmin,
 }: ShipmentReceptionClientProps) {
-  const [items, setItems] = useState<ShipmentItem[]>(initialItems);
+  const { items, updateItem: handleItemUpdate, status, incidentCount, refresh, refreshing, refreshError } =
+    useReceptionItems(shipment.id, initialItems, shipment.status, initialIncidents);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const debouncedQuery = useDeferredValue(query);
   const [activeFilter, setActiveFilter] = useState<SearchFilter>('all');
+  const [limit, setLimit] = useState(40);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Debounce de búsqueda
-  useEffect(() => {
-    if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    debounceTimer.current = setTimeout(() => {
-      setDebouncedQuery(query);
-    }, DEBOUNCE_MS);
-    return () => {
-      if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    };
-  }, [query]);
-
-  // Actualizar item localmente (feedback inmediato sin recargar página)
-  const handleItemUpdate = useCallback(
-    (updatedFields: Partial<ShipmentItem> & { id: string }) => {
-      setItems((prev) =>
-        prev.map((item) =>
-          item.id === updatedFields.id ? { ...item, ...updatedFields } : item
-        )
-      );
-    },
-    []
-  );
+  const stats = useMemo(() => receptionStats(items), [items]);
 
   // Filtrar por status primero, luego buscar
   const filteredByStatus = useMemo(() => {
@@ -81,6 +61,7 @@ export default function ShipmentReceptionClient({
 
   function clearSearch() {
     setQuery('');
+    setLimit(40);
     searchInputRef.current?.focus();
   }
 
@@ -95,7 +76,9 @@ export default function ShipmentReceptionClient({
 
   return (
     <div className="space-y-4">
-      <ShipmentHeader shipment={shipment} stats={receptionStats(items)} isAdmin={isAdmin} />
+      <ShipmentHeader shipment={{ ...shipment, status }} stats={stats} incidentCount={incidentCount} isAdmin={isAdmin} />
+      <button className="btn-ghost min-h-11" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Actualizando…' : 'Actualizar cantidades'}</button>
+      {refreshError && <p role="alert" className="text-amber-200">No se pudieron actualizar las cantidades.</p>}
       {/* Buscador principal */}
       <div className="card-base p-4 space-y-3">
         <div className="relative">
@@ -112,7 +95,7 @@ export default function ShipmentReceptionClient({
             type="search"
             inputMode="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={event => { setQuery(event.target.value); setLimit(40); }}
             placeholder="Buscar código, producto o proveedor..."
             className="input-search pl-12 pr-12"
             autoComplete="off"
@@ -143,7 +126,7 @@ export default function ShipmentReceptionClient({
               <button
                 key={filter.value}
                 id={`btn-filter-${filter.value}`}
-                onClick={() => setActiveFilter(filter.value)}
+                onClick={() => { setActiveFilter(filter.value); setLimit(40); }}
                 className={cn(
                   'flex-shrink-0 flex items-center gap-1.5 px-3 py-3 min-h-12 rounded-lg text-sm font-medium transition-all duration-150',
                   activeFilter === filter.value
@@ -172,7 +155,7 @@ export default function ShipmentReceptionClient({
       </div>
 
       {/* Botón modo recepción rápida */}
-      <div className="flex flex-col sm:flex-row gap-3">
+      {status === 'receiving' && <div className="space-y-3">
         <Link
           href={`/recepcion/${shipment.id}/rapida`}
           id="btn-quick-reception"
@@ -181,12 +164,12 @@ export default function ShipmentReceptionClient({
           <Zap className="w-4 h-4 text-amber-400 fill-amber-400" aria-hidden="true" />
           MODO RECEPCIÓN RÁPIDA
         </Link>
-        <CameraScanner shipmentId={shipment.id} items={items} onUpdate={handleItemUpdate} onSelect={setSelectedId} />
-      </div>
+        <CameraScanner isAdmin={isAdmin} shipmentId={shipment.id} items={items} onUpdate={handleItemUpdate} onSelect={setSelectedId} />
+      </div>}
 
       {selectedId && items.some(i => i.id === selectedId) && <section className="space-y-2" aria-label="Producto escaneado">
         <div className="flex justify-between items-center"><h2 className="text-fuchsia-200 font-semibold">Producto escaneado</h2><button className="btn-ghost p-2" onClick={() => setSelectedId(null)} aria-label="Cerrar producto escaneado"><X className="w-4 h-4" /></button></div>
-        <ItemCard item={items.find(i => i.id === selectedId)!} shipmentId={shipment.id} onUpdate={handleItemUpdate} />
+        <ItemCard item={items.find(i => i.id === selectedId)!} shipmentId={shipment.id} isAdmin={isAdmin} isReceiving={status === 'receiving'} onUpdate={handleItemUpdate} />
       </section>}
       {/* Resultados */}
       <div>
@@ -233,16 +216,19 @@ export default function ShipmentReceptionClient({
           </div>
         ) : (
           <div className="grid gap-3 sm:grid-cols-1 lg:grid-cols-2">
-            {displayedItems.filter(item => item.id !== selectedId).map((item) => (
+            {displayedItems.filter(item => item.id !== selectedId).slice(0, limit).map((item) => (
               <ItemCard
                 key={item.id}
                 item={item}
                 shipmentId={shipment.id}
+                isAdmin={isAdmin}
+                isReceiving={status === 'receiving'}
                 onUpdate={handleItemUpdate}
               />
             ))}
           </div>
         )}
+        {displayedItems.length > limit && <button className="btn-ghost min-h-12 mt-3" onClick={() => setLimit(limit + 40)}>Mostrar más</button>}
       </div>
     </div>
   );

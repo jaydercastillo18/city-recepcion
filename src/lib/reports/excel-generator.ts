@@ -12,7 +12,7 @@ export function generateShipmentExcel(data: ReportData): Uint8Array {
     ['Sistema', 'CITY OFERTAS · RECEPCIÓN'], ['Envío', shipment.shipment_number], ['Destino', shipment.destination],
     ['Fecha de envío', formatDate(shipment.shipment_date, 'long')], ['Estado', shipmentReportStatus(shipment)],
     ['Responsable de emisión (sesión activa)', responsible], ['Fecha / hora', generatedAt],
-    ['Cajas esperadas', stats.total_expected], ['Cajas recibidas', stats.total_received], ['Cajas faltantes', stats.boxes_missing],
+    ['Cajas esperadas', stats.total_expected], ['Cajas recibidas', stats.total_received], ['Cajas faltantes', stats.boxes_missing], ['Cajas excedentes', stats.boxes_excess], ['Cajas recibidas válidas', stats.total_valid],
     ['Productos', items.length], ['Completos', stats.total_complete], ['Parciales', stats.total_partial],
     ['Pendientes', stats.total_pending], ['Con exceso', stats.total_excess], ['Observaciones / incidencias', incidents.length],
     ['Diferencia', 'Recibidas - esperadas; negativo indica faltante'],
@@ -30,8 +30,9 @@ export function generateShipmentExcel(data: ReportData): Uint8Array {
   }
   append('Detalle', detailRows(items, incidents), headers, [24, 20, 45, 12, 12, 12, 14, 70]);
   append('Faltantes', detailRows(items.filter(i => i.expected_boxes > i.received_boxes), incidents), headers, [24, 20, 45, 12, 12, 12, 14, 70]);
+  const itemsById = new Map(items.map(item => [item.id, item]));
   append('Observaciones-Incidencias', incidents.map(incident => {
-    const item = items.find(i => i.id === incident.shipment_item_id);
+    const item = incident.shipment_item_id ? itemsById.get(incident.shipment_item_id) : undefined;
     return { Proveedor: item?.supplier || '-', Código: item?.code_original || '-', Producto: item?.product_name || 'General del envío',
       Tipo: incident.type === 'other' ? 'Observación' : incident.type, Descripción: incident.description,
       'Fecha / hora': reportDate(incident.created_at), Estado: incident.resolved_at ? 'Resuelto' : 'Abierto' };

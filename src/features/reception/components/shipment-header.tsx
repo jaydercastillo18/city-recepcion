@@ -12,13 +12,14 @@ interface ShipmentHeaderProps {
   shipment: Shipment;
   stats: ShipmentStats | null;
   isAdmin?: boolean;
+  incidentCount: number;
 }
 
-export default function ShipmentHeader({ shipment, stats, isAdmin }: ShipmentHeaderProps) {
+export default function ShipmentHeader({ shipment, stats, isAdmin, incidentCount }: ShipmentHeaderProps) {
   const received = stats?.total_received ?? shipment.total_received_boxes;
   const expected = stats?.total_expected ?? shipment.total_expected_boxes;
-  const progress = calcProgress(received, expected);
-  const missing = stats?.boxes_missing ?? Math.max(0, expected - received);
+  const progress = calcProgress(stats?.total_valid ?? 0, expected);
+  const missing = stats?.boxes_missing ?? 0;
 
   return (
     <div className="card-base overflow-hidden">
@@ -81,7 +82,7 @@ export default function ShipmentHeader({ shipment, stats, isAdmin }: ShipmentHea
                 progress >= 100 ? 'text-emerald-400' : 'text-blue-400'
               }`}
             >
-              {formatPercent(progress)}
+              {expected > 0 ? formatPercent(progress) : 'Sin cajas esperadas'}
             </span>
           </div>
           <div className="progress-bar">
@@ -99,7 +100,7 @@ export default function ShipmentHeader({ shipment, stats, isAdmin }: ShipmentHea
 
         {/* Stats mini row */}
         {stats && (
-          <div className="grid grid-cols-4 gap-2 mt-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">
             <StatPill
               label="Pendientes"
               value={stats.total_pending}
@@ -112,12 +113,12 @@ export default function ShipmentHeader({ shipment, stats, isAdmin }: ShipmentHea
             />
             <StatPill
               label="Completos"
-              value={stats.total_complete}
+              value={stats.total_complete + stats.total_excess}
               color="text-emerald-400"
             />
             <StatPill
-              label="Excesos"
-              value={stats.total_excess}
+              label="Cajas excedentes"
+              value={stats.boxes_excess}
               color="text-purple-400"
             />
           </div>
@@ -138,7 +139,8 @@ export default function ShipmentHeader({ shipment, stats, isAdmin }: ShipmentHea
         )}
 
         {/* Acciones de reportes y cierre */}
-        <div className="mt-4">
+        <div className="mt-4 space-y-2">
+          <p className="text-sm text-slate-300">Incidencias registradas · {incidentCount}</p>
         <ShipmentReportButtons
             shipmentId={shipment.id}
             shipmentNumber={shipment.shipment_number}

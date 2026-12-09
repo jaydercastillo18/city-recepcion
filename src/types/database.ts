@@ -308,6 +308,28 @@ export interface Database {
         };
         Returns: Json;
       };
+      shipment_history_page: {
+        Args: { p_page: number; p_query?: string; p_status?: string; p_date?: string; p_destination?: string };
+        Returns: Json;
+      };
+      shipment_quantities: {
+        Args: { p_ids: string[] };
+        Returns: { shipment_id: string; valid_boxes: number; missing_boxes: number; excess_boxes: number }[];
+      };
+      register_box_reception_v2: {
+        Args: {
+          p_shipment_item_id: string;
+          p_shipment_id: string;
+          p_request_id: string;
+          p_action: string;
+          p_quantity: number;
+          p_notes: string | null;
+          p_allow_excess?: boolean;
+          p_expected_received?: number;
+          p_reverses_event_id?: string;
+        };
+        Returns: Json;
+      };
       get_shipment_stats: {
         Args: { p_shipment_id: string };
         Returns: Json;

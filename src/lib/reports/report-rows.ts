@@ -1,4 +1,5 @@
 import type { Incident, ShipmentItem, Shipment } from '@/types';
+import { boxDifference, indexIncidents } from '@/lib/reception';
 import { getItemStatusLabel, getShipmentStatusLabel } from '@/lib/utils';
 
 export function shipmentReportStatus(shipment: Shipment) {
@@ -17,17 +18,17 @@ export function finalizationRows(shipment: Shipment): [string, string | number][
   ];
 }
 
-export function observationText(item: ShipmentItem, incidents: Incident[]) {
-  return incidents.filter(i => i.shipment_item_id === item.id)
-    .map(i => `${i.description}${i.resolved_at ? ' (resuelto)' : ''}`).join('\n');
+function observationText(incidents: Incident[]) {
+  return incidents.map(i => `${i.description}${i.resolved_at ? ' (resuelto)' : ''}`).join('\n');
 }
 
 export function detailRows(items: ShipmentItem[], incidents: Incident[]) {
+  const byItem = indexIncidents(incidents);
   return items.map(item => ({
     Proveedor: item.supplier || 'N/A', Código: item.code_original, Producto: item.product_name,
     Esperadas: item.expected_boxes, Recibidas: item.received_boxes,
-    Diferencia: item.received_boxes - item.expected_boxes,
-    Estado: getItemStatusLabel(item.status), 'Observación / incidencia': observationText(item, incidents),
+    Diferencia: boxDifference(item.received_boxes, item.expected_boxes),
+    Estado: getItemStatusLabel(item.status), 'Observación / incidencia': observationText(byItem.get(item.id) ?? []),
   }));
 }
 

@@ -4,7 +4,6 @@
 // ============================================================
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchReportData } from '@/lib/reports/fetch-report-data';
-import { generateShipmentExcel } from '@/lib/reports/excel-generator';
 
 export async function GET(
   request: NextRequest,
@@ -22,6 +21,7 @@ export async function GET(
     }
 
     const { shipment } = reportResult.data;
+    const { generateShipmentExcel } = await import('@/lib/reports/excel-generator');
     const excelBytes = generateShipmentExcel(reportResult.data);
 
     const safeNumber = shipment.shipment_number.replace(/[^a-zA-Z0-9-_]/g, '_');

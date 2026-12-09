@@ -49,6 +49,12 @@ export interface Shipment {
   updated_at: string;
 }
 
+export type ShipmentWithQuantities = Shipment & {
+  valid_boxes: number;
+  missing_boxes: number;
+  excess_boxes: number;
+};
+
 export interface ShipmentItem {
   observations?: string[]; // UI projection of existing incidents, never a database column.
   id: UUID;
@@ -93,11 +99,26 @@ export interface Incident {
 // ----------------------------------------------------------------
 // Tipos de respuesta RPC
 // ----------------------------------------------------------------
+export interface ReceptionCommand {
+  itemId: UUID;
+  shipmentId: UUID;
+  action: ReceptionAction | 'receive_all' | 'undo';
+  quantity: number;
+  requestId: UUID;
+  notes?: string;
+  allowExcess?: boolean;
+  expectedReceived?: number;
+  reversesEventId?: UUID;
+}
+
 export interface RegisterBoxReceptionResult {
   success: boolean;
   event_id?: UUID;
   item_id?: UUID;
   previous_quantity?: number;
+  delta?: number;
+  updated_at?: string;
+  uncertain?: boolean;
   new_quantity?: number;
   status?: ItemStatus;
   action?: ReceptionAction;
@@ -108,6 +129,8 @@ export interface RegisterBoxReceptionResult {
 export interface ShipmentStats {
   total_expected: number;
   total_received: number;
+  total_valid: number;
+  boxes_excess: number;
   total_pending: number;
   total_partial: number;
   total_complete: number;

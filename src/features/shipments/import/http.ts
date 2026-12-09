@@ -37,9 +37,19 @@ export async function readImportUpload(request: Request) {
   try { form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': contentType } }).formData(); }
   catch { throw new ImportHttpError('No se pudo leer la carga del archivo.'); }
   const file = form.get('file');
-  if (!(file instanceof File)) throw new ImportHttpError('Selecciona un archivo .xlsx, .xls o .csv.');
+  if (!(file instanceof File)) throw new ImportHttpError('Selecciona un archivo .xlsx, .xls, .csv o .pdf.');
   const sheet = form.get('sheetName');
-  const preview = parseShipmentFile(new Uint8Array(await file.arrayBuffer()), file.name, typeof sheet === 'string' ? sheet : undefined);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let preview;
+  if (/\.pdf$/i.test(file.name)) {
+    try { preview = await (await import('./pdf')).parseShipmentPdf(bytes, file.name); }
+    catch (error) {
+      throw new ImportHttpError(error instanceof Error && /^El PDF|^Página|^No se encontró|^Selecciona/.test(error.message)
+        ? error.message : 'No se pudo leer el PDF. Usa un PDF válido con texto seleccionable y sin contraseña.');
+    }
+  } else {
+    preview = parseShipmentFile(bytes, file.name, typeof sheet === 'string' ? sheet : undefined);
+  }
   return { form, preview };
 }
 

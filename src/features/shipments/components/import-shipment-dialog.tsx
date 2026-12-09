@@ -12,7 +12,7 @@ import type { ImportPreview, ImportResult } from '../import/types';
 export default function ImportShipmentDialog() {
   const [open, setOpen] = useState(false);
   return <Dialog.Root open={open} onOpenChange={setOpen}>
-    <Dialog.Trigger id="btn-new-shipment" className="btn-primary text-sm px-4"><Plus className="w-4 h-4" />Nuevo envío</Dialog.Trigger>
+    <Dialog.Trigger id="btn-new-shipment" className="btn-primary text-sm px-4"><Plus className="w-4 h-4" />Importar mercadería</Dialog.Trigger>
     {open && <ImportSession onClose={() => setOpen(false)} />}
   </Dialog.Root>;
 }
@@ -29,7 +29,7 @@ function ImportSession({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
-  const destination = IMPORT_DESTINATION;
+  const destination = preview && /\.pdf$/i.test(preview.fileName) ? preview.detectedDestination ?? '' : IMPORT_DESTINATION;
   const [date, setDate] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -46,7 +46,7 @@ function ImportSession({ onClose }: { onClose: () => void }) {
     locked.current = true; setBusy(true); setError(''); setPreview(null); setPage(0);
     if (!sheetName) { setDate(''); requestId.current = newRequestId(); }
     try {
-      if (!/\.(xlsx|xls|csv)$/i.test(selected.name) || selected.size > 5 * 1024 * 1024) throw new Error('Selecciona .xlsx, .xls o .csv de hasta 5 MB. PDF no está disponible.');
+      if (!/\.(xlsx|xls|csv|pdf)$/i.test(selected.name) || selected.size > 5 * 1024 * 1024) throw new Error('Selecciona .xlsx, .xls, .csv o PDF de hasta 5 MB.');
       const form = new FormData(); form.set('file', selected); if (sheetName) form.set('sheetName', sheetName);
       const response = await fetch('/api/shipments/import/preview', { method: 'POST', body: form });
       const body = await response.json();
@@ -90,14 +90,14 @@ function ImportSession({ onClose }: { onClose: () => void }) {
           <CheckCircle2 className="w-14 h-14 text-emerald-400 mx-auto" />
           <h2 className="text-xl font-bold">Envío creado</h2><p className="font-mono text-fuchsia-200 break-all">{result.shipment_number}</p>
           <p className="text-slate-300">{result.item_count} productos · {result.total_boxes} cajas enviadas · Recibidas: 0</p>
-          <Link className="btn-primary" href={`/recepcion/${result.shipment_id}`} onClick={onClose}>Empezar recepción</Link>
+          <Link className="btn-primary" href={`/recepcion/${result.shipment_id}/rapida`} onClick={onClose}>Empezar recepción</Link>
         </div> : <>
           <label className="block rounded-xl border border-dashed border-fuchsia-700 bg-purple-950/30 p-4 space-y-2">
-            <span className="font-semibold flex items-center gap-2"><Upload className="w-5 h-5 text-fuchsia-300" />Archivo Excel o CSV</span>
-            <input aria-label="Archivo Excel o CSV" type="file" accept=".xlsx,.xls,.csv" disabled={busy}
+            <span className="font-semibold flex items-center gap-2"><Upload className="w-5 h-5 text-fuchsia-300" />Archivo Excel, CSV o PDF</span>
+            <input aria-label="Archivo Excel, CSV o PDF" type="file" accept=".xlsx,.xls,.csv,.pdf" disabled={busy}
               className="w-full text-sm text-slate-300 file:mr-3 file:min-h-11 file:rounded-lg file:border-0 file:px-3 file:bg-purple-700 file:text-white"
               onChange={event => { const selected = event.target.files?.[0] ?? null; setFile(selected); setPreview(null); setError(''); if (selected) void readPreview(selected); }} />
-            <p className="text-xs text-slate-400">.xlsx, .xls, .csv · Hasta 5 MB · Se usa CAJAS ENVIADAS · No se acepta PDF</p>
+            <p className="text-xs text-slate-400">Excel, CSV o PDF con texto seleccionable · Hasta 5 MB · Se usa CAJAS ENVIADAS</p>
           </label>
           {busy && <p role="status" className="flex items-center gap-2 text-fuchsia-200"><Loader2 className="w-5 h-5 animate-spin" />{preview ? 'Importando envío…' : 'Leyendo archivo…'}</p>}
           {preview && <>
@@ -109,7 +109,7 @@ function ImportSession({ onClose }: { onClose: () => void }) {
               <label className="space-y-1 text-sm text-slate-300">Fecha de envío<input className="import-input" type="date" min="1900-01-01" max="2100-12-31" value={date} disabled={busy} onChange={event => setDate(event.target.value)} /></label>
               <label className="space-y-1 text-sm text-slate-300">Número del envío<input className="import-input" value={shipmentNumber} readOnly placeholder="Selecciona la fecha de envío" /></label>
             </div>
-            <p className="text-sm text-slate-300 break-words">Nuevo envío: <strong className="text-fuchsia-200">{shipmentNumber || 'Completa la fecha'}</strong>. Si el número existe, se añade un sufijo sin reemplazarlo.</p>
+            <p className="text-sm text-slate-300 break-words">Envío a crear <strong className="text-fuchsia-200">{shipmentNumber || 'Completa la fecha'}</strong>. Si el número existe, se añade un sufijo sin reemplazarlo.</p>
             <div className="grid grid-cols-3 gap-2 rounded-xl bg-purple-950/40 border border-purple-800 p-3 text-center">
               <div><p className="text-xl font-bold">{preview.rowsDetected}</p><p className="text-xs text-slate-300">Filas detectadas</p></div>
               <div><p className="text-xl font-bold">{preview.productCount}</p><p className="text-xs text-slate-300">Productos a importar</p></div>
