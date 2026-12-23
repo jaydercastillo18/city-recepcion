@@ -6,128 +6,188 @@ import { NextResponse, type NextRequest } from "next/server";
 import { canEnterAttendance } from "@/features/attendance/personnel";
 import type { Database } from "@/types/database";
 
-// Rutas que requieren autenticación
 const PROTECTED_ROUTES = ["/recepcion", "/admin", "/asistencia"];
-
-// Rutas solo para admin
 const ADMIN_ROUTES = ["/admin"];
+// Vercel puede interrumpir el middleware a los 25 s. Reservar margen.
+const AUTH_DEADLINE_MS = 12_000;
 
 export async function middleware(request: NextRequest) {
-  let supabaseResponse = NextResponse.next({
-    request,
-  });
+  let supabaseResponse = NextResponse.next({ request });
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const supabase = createServerClient<Database>(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
+  function preserveCookies(response: NextResponse) {
+    supabaseResponse.cookies.getAll().forEach((cookie) =>
+      response.cookies.set(cookie),
+    );
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
+
+  function unavailable() {
+    return preserveCookies(
+      new NextResponse(
+        "CITY Recepción: no pudimos validar tu sesión por un problema temporal. Vuelve a cargar la página en unos segundos.",
+        {
+          status: 503,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Retry-After": "5",
+          },
         },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value),
-          );
-          supabaseResponse = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options),
-          );
+      ),
+    );
+  }
+
+  function redirectTo(pathname: string, configure?: (url: ReturnType<NextRequest["nextUrl"]["clone"]>) => void) {
+    const url = request.nextUrl.clone();
+    url.pathname = pathname;
+    configure?.(url);
+    return preserveCookies(NextResponse.redirect(url));
+  }
+
+  async function authorize() {
+    const pathname = request.nextUrl.pathname;
+    const isProtected = PROTECTED_ROUTES.some((route) =>
+      pathname.startsWith(route),
+    );
+    const isAdminRoute = ADMIN_ROUTES.some((route) =>
+      pathname.startsWith(route),
+    );
+
+    const supabase = createServerClient<Database>(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      {
+        global: {
+          fetch(input, init) {
+            const signals = [controller.signal];
+            if (init?.signal) signals.push(init.signal);
+            if (input instanceof Request) signals.push(input.signal);
+            const signal =
+              signals.length > 1 && typeof AbortSignal.any === "function"
+                ? AbortSignal.any(signals)
+                : controller.signal;
+            return fetch(input, { ...init, signal });
+          },
+        },
+        cookies: {
+          getAll() {
+            return request.cookies.getAll();
+          },
+          setAll(cookiesToSet) {
+            // No modificar cookies después de responder por timeout.
+            if (controller.signal.aborted) return;
+            cookiesToSet.forEach(({ name, value }) =>
+              request.cookies.set(name, value),
+            );
+            const previousCookies = supabaseResponse.cookies.getAll();
+            supabaseResponse = NextResponse.next({ request });
+            previousCookies.forEach((cookie) =>
+              supabaseResponse.cookies.set(cookie),
+            );
+            cookiesToSet.forEach(({ name, value, options }) =>
+              supabaseResponse.cookies.set(name, value, options),
+            );
+            supabaseResponse.headers.set("Cache-Control", "private, no-store");
+          },
         },
       },
-    },
-  );
+    );
 
-  const pathname = request.nextUrl.pathname;
+    // Seguir validando la sesión contra Auth, nunca confiar solo en cookies.
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
 
-  // Refresh de sesión (necesario para SSR)
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    if (controller.signal.aborted) return unavailable();
+    if (
+      authError &&
+      (authError.name === "AuthRetryableFetchError" ||
+        authError.status === 0 ||
+        (authError.status ?? 0) >= 500)
+    ) {
+      console.warn("[city-auth] Auth service unavailable");
+      return unavailable();
+    }
 
-  const isProtected = PROTECTED_ROUTES.some((route) =>
-    pathname.startsWith(route),
-  );
-  const isAdminRoute = ADMIN_ROUTES.some((route) => pathname.startsWith(route));
+    if (isProtected && !user) {
+      return redirectTo("/login", (url) =>
+        url.searchParams.set("redirect", pathname),
+      );
+    }
 
-  // Redirigir a login si no autenticado y ruta protegida
-  if (isProtected && !user) {
-    const redirectUrl = request.nextUrl.clone();
-    redirectUrl.pathname = "/login";
-    redirectUrl.searchParams.set("redirect", pathname);
-    return NextResponse.redirect(redirectUrl);
-  }
+    // Una sola lectura del rol para toda la petición.
+    let role: string | undefined;
+    if (user && (isProtected || pathname === "/login")) {
+      const profile = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", user.id)
+        .single();
 
-  if (user && (isProtected || pathname === "/login")) {
-    const p = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-    if (p.data?.role === "employee") {
-      const e = await supabase
-        .from("employees")
-        .select("active")
-        .eq("profile_id", user.id)
-        .maybeSingle();
-      if (e.error || !canEnterAttendance(e.data)) {
-        if (pathname === "/login") return supabaseResponse;
-        const url = request.nextUrl.clone();
-        url.pathname = "/login";
-        url.search = "";
-        const response = NextResponse.redirect(url);
-        supabaseResponse.cookies
-          .getAll()
-          .forEach((c) => response.cookies.set(c));
-        return response;
+      if (controller.signal.aborted || profile.error || !profile.data) {
+        console.warn("[city-auth] Profile verification unavailable");
+        return unavailable();
+      }
+      role = profile.data.role;
+      if (role !== "admin" && role !== "warehouse" && role !== "employee") {
+        return unavailable();
+      }
+      if (role === "employee") {
+        const employee = await supabase
+          .from("employees")
+          .select("active")
+          .eq("profile_id", user.id)
+          .maybeSingle();
+
+        if (controller.signal.aborted || employee.error) {
+          console.warn("[city-auth] Employee verification unavailable");
+          return unavailable();
+        }
+        if (!canEnterAttendance(employee.data)) {
+          if (pathname === "/login") return supabaseResponse;
+          return redirectTo("/login", (url) => { url.search = ""; });
+        }
       }
     }
-  }
 
-  // Si ya autenticado y va a /login → redirigir a /recepcion
-  if (pathname === "/login" && user) {
-    const redirectUrl = request.nextUrl.clone();
-    redirectUrl.pathname = "/";
-    return NextResponse.redirect(redirectUrl);
-  }
-
-  // Verificar rol para rutas admin
-  if (isAdminRoute && user) {
-    const { data: profile } = (await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single()) as { data: { role: string } | null };
-
-    if (profile?.role !== "admin") {
-      const redirectUrl = request.nextUrl.clone();
-      redirectUrl.pathname =
-        profile?.role === "employee" ? "/asistencia" : "/recepcion";
-      return NextResponse.redirect(redirectUrl);
+    if (pathname === "/login" && user) {
+      return redirectTo("/");
     }
-  }
 
-  if (
-    user &&
-    (pathname.startsWith("/recepcion") || pathname.startsWith("/asistencia"))
-  ) {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
+    if (isAdminRoute && user && role !== "admin") {
+      return redirectTo(role === "employee" ? "/asistencia" : "/recepcion");
+    }
+
     if (
-      (pathname.startsWith("/recepcion") && profile?.role === "employee") ||
-      (pathname.startsWith("/asistencia") && profile?.role === "warehouse")
+      user &&
+      ((pathname.startsWith("/recepcion") && role === "employee") ||
+        (pathname.startsWith("/asistencia") && role === "warehouse"))
     ) {
-      const url = request.nextUrl.clone();
-      url.pathname =
-        profile?.role === "employee" ? "/asistencia" : "/recepcion";
-      url.search = "";
-      return NextResponse.redirect(url);
+      return redirectTo(role === "employee" ? "/asistencia" : "/recepcion",
+        (url) => { url.search = ""; });
     }
+
+    return supabaseResponse;
   }
-  return supabaseResponse;
+
+  try {
+    const timeout = new Promise<NextResponse>((resolve) => {
+      timer = setTimeout(() => {
+        console.warn("[city-auth] Middleware authorization deadline exceeded");
+        controller.abort();
+        resolve(unavailable());
+      }, AUTH_DEADLINE_MS);
+    });
+    return await Promise.race([authorize(), timeout]);
+  } catch {
+    console.warn("[city-auth] Middleware authorization failed");
+    return unavailable();
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export const config = {
